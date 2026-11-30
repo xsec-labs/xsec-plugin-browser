@@ -90,6 +90,12 @@
             "capability": "browser.control",
             "binding": "session"
           },
+          "xsec.browser.mcp.session-create": {
+            "capability": "browser.control",
+            "binding": "session",
+            "mcpServer": "browser",
+            "mcpTool": "browser_session_create"
+          },
           "xsec.browser.mcp.tabs": {
             "capability": "browser.control",
             "binding": "session",

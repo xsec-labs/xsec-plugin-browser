@@ -64,5 +64,5 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Run the contract runtime tests
-        run: node --test tests/contract.test.mjs
+      - name: Run the contract and frontend tests
+        run: node --test tests/
