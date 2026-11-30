@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "com.xsec.workspace.browser",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "description": "XSEC browser session MCP, runtime, and workspace tool",
   "author": {
     "name": "XSEC"
@@ -89,6 +89,12 @@
           "xsec.browser.session.upgrade": {
             "capability": "browser.control",
             "binding": "session"
+          },
+          "xsec.browser.mcp.session-create": {
+            "capability": "browser.control",
+            "binding": "session",
+            "mcpServer": "browser",
+            "mcpTool": "browser_session_create"
           },
           "xsec.browser.mcp.tabs": {
             "capability": "browser.control",
