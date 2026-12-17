@@ -109,7 +109,7 @@ function browserRpc(host) { return { sessionsList: () => host.request("xsec.brow
 class BrowserController {
   constructor(rpc, context) {
     this.rpc = rpc; this.context = context || {}; this.key = workspaceKey(this.context);
-    this.state = { sessions: [], sessionId: null, userSelected: false, pages: [], groups: [], pageId: null, pageUrl: null, follow: true, focus: false, address: "", error: "", surfaceError: "", busy: "", loading: true, pending: null, observed: null, surfaceState: "", menuOpen: false, detailOpen: false, component: null, componentError: "", componentBusy: false };
+    this.state = { sessions: [], sessionId: null, userSelected: false, pages: [], groups: [], pageId: null, pageUrl: null, follow: true, focus: false, address: "", pollError: "", actionError: "", surfaceError: "", busy: "", loading: true, pending: null, observed: null, surfaceState: "", menuOpen: false, detailOpen: false, component: null, componentError: "", componentBusy: false };
     this.timer = 0; this.revision = 0; this.refreshing = false; this.refreshQueued = false; this.refreshChain = Promise.resolve(); this.refreshLoopPromise = Promise.resolve(); this.disposed = false; this.surface = undefined; this.subscription = undefined; this.surfaceGeneration = 0; this.surfaceErrorKey = ""; this.noticeKey = ""; this.noticeDetail = ""; this.emptyKind = ""; this.loading = false; this.stopRequestedAt = 0;
     this.moveTimer = 0; this.pendingMove = undefined; this.inputTail = Promise.resolve(); this.surfaceCloseTail = Promise.resolve(); this.surfaceClosePromises = new Map(); this.orphanedSurfaces = new Map(); this.closingPages = new Set(); this.surfaceTransitionTail = Promise.resolve(); this.surfaceTeardownPromise = undefined; this.closingSurfaceId = ""; this.addressEditPageId = null; this.presentationTails = new Map(); this.sessionControlsKey = ""; this.tabControlsKey = ""; this.canvasContext = undefined; this.composing = false; this.compositionSurfaceId = ""; this.compositionCancelled = false; this.ignoredText = undefined; this.pressedKeys = new Map(); this.mouseButtons = 0; this.mouseSurfaceId = ""; this.lastPoint = { x: 0, y: 0 }; this.frameViewport = undefined; this.frameSurfaceId = ""; this.nextFrameAckAt = 0; this.focusTail = Promise.resolve(); this.focusTarget = false; this.focusRevision = 0; this.visibilityRevision = 0; this.settingsReady = false; this.settingsRevision = 0; this.componentTimer = 0;
     this.onEscape = (event) => { if (event.key !== "Escape") return; if (this.state.menuOpen) { event.preventDefault(); this.closeMenu(true); return; } if (this.focusTarget) void this.setFocus(false).catch((error) => this.fail(error, "presentation")); };
@@ -124,7 +124,7 @@ class BrowserController {
   async update(context) {
     const visibilityRevision = ++this.visibilityRevision; const next = context || {}; const changed = workspaceKey(next) !== this.key;
     this.context = next; this.key = workspaceKey(next); if (this.settingsPage()) return this.loadSettings();
-    if (changed) { this.invalidateRefresh(); this.state.userSelected = false; this.state.sessionId = null; this.state.follow = true; await this.resetPages(); }
+    if (changed) { this.invalidateRefresh(); this.state.userSelected = false; this.state.sessionId = null; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); }
     if (this.visible()) await this.manualRefresh();
     else await this.teardownWorkspace(visibilityRevision);
   }
@@ -151,7 +151,7 @@ class BrowserController {
   }
   async stopLoading() {
     const session = this.session(); const page = this.page(); if (!session?.live || !page) return;
-    this.stopRequestedAt = Date.now(); try { await this.rpc.pageAction(session.id, page.id, "stop"); } catch (error) { this.fail(error, "action"); }
+    this.stopRequestedAt = Date.now(); try { await this.rpc.pageAction(session.id, page.id, "stop"); if (this.state.actionError) { this.state.actionError = ""; this.render(); } } catch (error) { this.fail(error, "action"); }
   }
   toggleMenu() { this.state.menuOpen = !this.state.menuOpen; this.render(); if (this.state.menuOpen) this.controls.menu.querySelector(".mi:not(:disabled)")?.focus({ preventScroll: true }); }
   closeMenu(refocus = false) { if (!this.state.menuOpen) return; this.state.menuOpen = false; this.render(); if (refocus) this.controls?.more.focus({ preventScroll: true }); }
@@ -170,7 +170,7 @@ class BrowserController {
   clearPendingMove() { if (this.moveTimer) window.clearTimeout(this.moveTimer); this.moveTimer = 0; this.pendingMove = undefined; this.mouseButtons = 0; }
   clearSurfaceInput() { this.clearPendingMove(); this.mouseSurfaceId = ""; this.closingSurfaceId = ""; this.compositionCancelled ||= this.composing; this.composing = false; this.compositionSurfaceId = ""; if (this.controls?.keyboard) this.controls.keyboard.value = ""; this.pressedKeys.clear(); this.inputTail = Promise.resolve(); } activeModifierMask() { return [...this.pressedKeys.values()].reduce((mask, input) => mask | (input.modifiers || 0), 0); } releasePressedKeys() { const held = [...this.pressedKeys.values()]; this.pressedKeys.clear(); held.forEach((input) => void this.sendInput({ ...input, event_type: "up", auto_repeat: false })); }
   invalidateRefresh() { this.revision += 1; if (this.refreshing) this.refreshQueued = true; }
-  schedule(delay) { this.clearTimer(); if (this.visible() && !this.state.error) this.timer = window.setTimeout(() => void this.refresh(), delay); }
+  schedule(delay) { this.clearTimer(); if (this.visible() && !this.state.pollError) this.timer = window.setTimeout(() => void this.refresh(), delay); }
   clearSurfaceError() { this.surfaceErrorKey = ""; this.state.surfaceError = ""; if (["error", "closed"].includes(this.state.surfaceState)) this.state.surfaceState = ""; }
   async teardownWorkspace(visibilityRevision) { try { await this.setFocus(false); } finally { if (visibilityRevision === undefined || visibilityRevision === this.visibilityRevision && !this.visible()) await this.closeSurface(); } }
   async resetPages() {
@@ -183,7 +183,7 @@ class BrowserController {
   }
   async refresh() {
     if (this.refreshing) { this.refreshQueued = true; return this.refreshLoopPromise; }
-    if (!this.visible() || this.state.error) return;
+    if (!this.visible() || this.state.pollError) return;
     this.refreshing = true; this.refreshQueued = false; this.refreshLoopPromise = this.runRefreshLoop(); await this.refreshLoopPromise;
   }
   async runRefreshLoop() {
@@ -195,10 +195,10 @@ class BrowserController {
       const sessions = items(await this.rpc.sessionsList(), "浏览器会话"); if (id !== this.revision) return;
       this.state.sessions = sessions; this.state.loading = false;
       const next = selectSession(sessions, this.state.sessionId, this.binding().assignmentId || this.binding().runId, this.state.userSelected);
-      if (next !== this.state.sessionId) { this.state.sessionId = next; await this.resetPages(); }
+      if (next !== this.state.sessionId) { this.state.sessionId = next; this.state.actionError = ""; await this.resetPages(); }
       const session = this.session(); await this.refreshComponent(id, !session?.live); if (id !== this.revision) return;
-      if (!session?.live) { await this.resetPages(); this.render(); this.schedule(componentActive(this.state.component) ? COMPONENT_POLL_MS : sessions.some((item) => item.live) ? LIVE_SESSION_POLL_MS : CLOSED_SESSION_POLL_MS); return; }
-      await this.refreshPages(session, id); if (id !== this.revision) return; this.state.error = ""; this.render(); this.schedule(PAGE_POLL_MS);
+      if (!session?.live) { this.state.pollError = ""; await this.resetPages(); this.render(); this.schedule(componentActive(this.state.component) ? COMPONENT_POLL_MS : sessions.some((item) => item.live) ? LIVE_SESSION_POLL_MS : CLOSED_SESSION_POLL_MS); return; }
+      await this.refreshPages(session, id); if (id !== this.revision) return; this.state.pollError = ""; this.render(); this.schedule(PAGE_POLL_MS);
     } catch (error) { if (id === this.revision) { this.state.loading = false; this.fail(error, "sync"); } }
   }
   async refreshPages(session, revision) {
@@ -209,7 +209,7 @@ class BrowserController {
     const pending = this.state.pending?.expiresAt > Date.now() ? this.state.pending.pageId : null; if (!pending || snapshot.pages.some((page) => page.id === pending)) this.state.pending = null;
     const busy = this.inputBusy(); const adoptPopup = opened && !busy;
     if (adoptPopup) this.state.follow = false; const next = selectPage(snapshot.pages, snapshot.groups, this.state.pageId, busy ? false : this.state.follow, adoptPopup ? opened : pending);
-    if (next !== this.state.pageId) { this.state.pageId = next; this.clearSurfaceError(); } this.updateAddress(); await this.ensureSurface();
+    if (next !== this.state.pageId) { this.state.pageId = next; this.state.actionError = ""; this.clearSurfaceError(); } this.updateAddress(); await this.ensureSurface();
   }
   updateAddress(force = false) {
     const page = this.page(); const url = page?.url || null; if (url === this.state.pageUrl && !force && this.addressEditPageId === this.state.pageId) return;
@@ -228,22 +228,22 @@ class BrowserController {
     finally { this.state.componentBusy = false; if (!this.disposed) { this.render(); await this.manualRefresh(); } }
   }
   async manualRefresh() {
-    this.state.error = ""; this.clearTimer(); if (this.refreshing) { this.invalidateRefresh(); await this.refreshLoopPromise; return; } await this.refresh();
+    this.state.pollError = ""; this.clearTimer(); if (this.refreshing) { this.invalidateRefresh(); await this.refreshLoopPromise; return; } await this.refresh();
   }
-  fail(error, stage) { console.error(`browser.${stage}.failed`, { message: errorText(error) }); this.state.error = errorText(error); this.render(); }
+  fail(error, stage) { console.error(`browser.${stage}.failed`, { message: errorText(error) }); if (stage === "sync") this.state.pollError = errorText(error); else this.state.actionError = errorText(error); this.render(); }
   async action(name, operation) {
     const startedAt = performance.now(); const scope = { key: this.key, sessionId: this.state.sessionId, pageId: this.state.pageId }; const current = () => this.key === scope.key && this.state.sessionId === scope.sessionId && this.state.pageId === scope.pageId; this.state.busy = name; this.render(); console.info("browser.action.started", { action: name });
-    try { await operation(scope); if (current()) { this.state.error = ""; await this.manualRefresh(); console.info("browser.action.completed", { action: name, elapsedMs: Math.round(performance.now() - startedAt) }); } }
+    try { await operation(scope); if (current()) { this.state.actionError = ""; await this.manualRefresh(); console.info("browser.action.completed", { action: name, elapsedMs: Math.round(performance.now() - startedAt) }); } }
     catch (error) { if (current() && Date.now() - this.stopRequestedAt < 5000 && /ERR_ABORTED|aborted|interrupted/i.test(errorText(error))) console.info("browser.action.stopped", { action: name }); else if (current()) this.fail(error, "action"); else console.error("browser.action.stale_failed", { action: name, message: errorText(error) }); } finally { this.state.busy = ""; if (!this.disposed) this.render(); }
   }
   async chooseSession(id) {
-    this.invalidateRefresh(); this.state.userSelected = true; this.state.sessionId = id; this.state.follow = true; await this.resetPages(); console.info("browser.session.selected", { source: "user" }); await this.manualRefresh();
+    this.invalidateRefresh(); this.state.userSelected = true; this.state.sessionId = id; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); console.info("browser.session.selected", { source: "user" }); await this.manualRefresh();
   }
   async choosePage(id) {
     if (this.closingPages.has(id)) return;
     const session = this.session(); if (!session?.live) return;
     await this.rpc.selectPage(session.id, id);
-    this.state.pending = null; this.state.follow = false; this.state.pageId = id; this.clearSurfaceError(); this.updateAddress(); console.info("browser.page.selected", { source: "user" }); await this.ensureSurface(); this.render();
+    this.state.pending = null; this.state.follow = false; this.state.pageId = id; this.state.actionError = ""; this.clearSurfaceError(); this.updateAddress(); console.info("browser.page.selected", { source: "user" }); await this.ensureSurface(); this.render();
   }
   async createPage() {
     const session = this.session(); const key = this.key; if (!session?.live) return;
@@ -350,7 +350,7 @@ class BrowserController {
     const sessionKey = JSON.stringify([this.state.sessionId, this.state.sessions.map((item) => [item.id, item.live])]); if (sessionKey !== this.sessionControlsKey) { const focused = document.activeElement === this.controls.select; const options = this.state.sessionId ? this.state.sessions.map((item) => sessionOption(item, item.id === this.state.sessionId)) : [sessionOption(null, true), ...this.state.sessions.map((item) => sessionOption(item, false))]; this.controls.select.replaceChildren(...options); if (focused) this.controls.select.focus({ preventScroll: true }); this.sessionControlsKey = sessionKey; }
     c.chipText.textContent = session ? sessionLabel(session) : "未选择会话";
     const tabKey = JSON.stringify([this.state.pageId, this.state.busy, this.state.pages.map((item) => [item.id, item.title, item.url, this.closingPages.has(item.id)]), this.state.groups.map((item) => [item.current_page_id, item.owner])]); if (tabKey !== this.tabControlsKey) { const active = document.activeElement; const pageId = active?.closest?.(".tab")?.dataset.pageId; const className = active?.className; this.controls.tabs.replaceChildren(...this.state.pages.map((item) => pageTab(this, item))); if (pageId && (className === "tab-open" || className === "close")) { const restored = this.controls.tabs.querySelector(`.tab[data-page-id="${CSS.escape(pageId)}"] .${className}`); const tab = restored?.closest(".tab"); const target = restored && !restored.disabled ? restored : tab?.querySelector(".tab-open:not(:disabled)") || tab?.nextElementSibling?.querySelector(".tab-open:not(:disabled)") || tab?.previousElementSibling?.querySelector(".tab-open:not(:disabled)") || this.controls.tabs.querySelector(".tab-open:not(:disabled)") || (live && !this.state.busy ? this.controls.newTab : null); target?.focus({ preventScroll: true }); } this.tabControlsKey = tabKey; }
-    const hasError = Boolean(state.error || state.surfaceError); c.dot.className = `dot${hasError ? " err" : live ? " live" : ""}`; c.tabbar.hidden = !hasSessions; c.nav.hidden = !live;
+    const hasError = Boolean(state.pollError || state.actionError || state.surfaceError); c.dot.className = `dot${hasError ? " err" : live ? " live" : ""}`; c.tabbar.hidden = !hasSessions; c.nav.hidden = !live;
     c.more.setAttribute("aria-expanded", String(state.menuOpen)); c.more.classList.toggle("active", state.menuOpen); c.menu.hidden = !state.menuOpen; c.menuReread.disabled = !hasSessions; c.menuDiagnostics.disabled = !session; c.menuSize.textContent = `${this.frameViewport?.width || VIEWPORT_WIDTH} × ${this.frameViewport?.height || VIEWPORT_HEIGHT}`;
     if (document.activeElement !== c.address) c.address.value = state.address;
     c.follow.classList.toggle("active", state.follow); c.follow.setAttribute("aria-pressed", String(state.follow));
@@ -363,7 +363,7 @@ class BrowserController {
   }
   renderNotice() {
     const c = this.controls; const state = this.state;
-    const failure = state.error ? { title: firstLine(state.error), detail: state.error, retry: "重试", retryAction: () => void this.manualRefresh() } : state.surfaceError ? { title: `画面连接失败：${firstLine(state.surfaceError)}`, detail: state.surfaceError, retry: "重新连接", retryAction: () => void this.retrySurface().catch((error) => void this.failSurface(error)) } : state.surfaceState === "closed" ? { title: "页面连接已关闭", detail: "", retry: "重新连接", retryAction: () => void this.retrySurface().catch((error) => void this.failSurface(error)) } : null;
+    const failure = state.pollError ? { title: firstLine(state.pollError), detail: state.pollError, retry: "重试", retryAction: () => void this.manualRefresh() } : state.actionError ? { title: firstLine(state.actionError), detail: state.actionError, retry: "关闭", retryAction: () => { this.state.actionError = ""; this.render(); } } : state.surfaceError ? { title: `画面连接失败：${firstLine(state.surfaceError)}`, detail: state.surfaceError, retry: "重新连接", retryAction: () => void this.retrySurface().catch((error) => void this.failSurface(error)) } : state.surfaceState === "closed" ? { title: "页面连接已关闭", detail: "", retry: "重新连接", retryAction: () => void this.retrySurface().catch((error) => void this.failSurface(error)) } : null;
     const detail = failure?.detail || ""; if (detail !== this.noticeDetail) { this.noticeDetail = detail; state.detailOpen = false; }
     const expandable = Boolean(failure) && (detail.trim().includes("\n") || detail.length > 60); const open = expandable && state.detailOpen;
     const key = JSON.stringify([failure?.title, detail, failure?.retry, open]); c.notice.hidden = !failure; if (key === this.noticeKey) return; this.noticeKey = key; if (!failure) { c.notice.replaceChildren(); return; }
@@ -420,7 +420,7 @@ function workspaceControls(controller) {
   const chip = element("div", "chip"); const dot = element("i", "dot"); const chipText = element("span", "chip-text"); const select = element("select"); select.setAttribute("aria-label", "浏览器会话"); select.onchange = () => void controller.chooseSession(select.value).catch((error) => controller.fail(error, "session-select")); chip.append(dot, chipText, lucideIcon("chevronDown"), select);
   const more = icon("ellipsis", "更多", () => controller.toggleMenu()); more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false"); tabbar.append(tabs, newTab, element("span", "spacer"), chip, more);
   const nav = element("div", "nav"); const back = icon("arrowLeft", "浏览器后退", () => void controller.pageAction("back")); const forward = icon("arrowRight", "浏览器前进", () => void controller.pageAction("forward")); const reload = icon("rotateCw", "刷新页面", () => void (controller.loading ? controller.stopLoading() : controller.pageAction("reload")));
-  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; }; address.onblur = () => { controller.addressEditPageId = null; controller.updateAddress(true); address.value = controller.state.address; }; address.onkeydown = (event) => { if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
+  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; if (controller.state.actionError) { controller.state.actionError = ""; controller.render(); } }; address.onblur = () => { controller.addressEditPageId = null; controller.updateAddress(true); address.value = controller.state.address; }; address.onkeydown = (event) => { if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
   const follow = element("button", "follow"); follow.type = "button"; follow.setAttribute("aria-label", "跟随 Agent"); follow.title = "跟随 Agent 当前操作的页面"; follow.append(lucideIcon("radio"), element("span", "", "跟随 Agent")); follow.onclick = () => { controller.state.follow = !controller.state.follow; if (controller.state.follow) controller.state.pending = null; controller.render(); void controller.manualRefresh(); };
   const progress = element("div", "progress"); progress.hidden = true; nav.append(back, forward, reload, address, follow, progress);
   const component = componentPanel(() => controller.retryComponent()); const stage = element("div", "stage"); const canvas = element("canvas"); const keyboard = element("textarea", "keyboard"); const empty = element("div", "empty"); canvas.setAttribute("aria-label", "真实浏览器页面"); keyboard.setAttribute("aria-label", "浏览器键盘输入");
