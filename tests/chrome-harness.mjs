@@ -17,6 +17,8 @@ const HTTP_NOT_FOUND = 404;
 const HTTP_SERVER_ERROR = 500;
 const LOOPBACK_HOST = "127.0.0.1";
 const STDERR_TAIL_LIMIT = 1000;
+const RM_MAX_RETRIES = 10;
+const RM_RETRY_DELAY_MS = 100;
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_BIN,
@@ -187,12 +189,12 @@ export async function openBrowserHarness({ context, handleRpc }) {
 
   const close = async () => {
     await evalPage("globalThis.__browserFrontend?.dispose?.()");
-    cdp.socket.close();
     const exited = child.exitCode !== null ? Promise.resolve() : once(child, "exit");
-    child.kill();
+    await cdp.send("Browser.close");
+    cdp.socket.close();
     await exited;
     await new Promise((resolve) => server.close(resolve));
-    rmSync(profileDir, { recursive: true, force: true });
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES, retryDelay: RM_RETRY_DELAY_MS });
   };
 
   return { evalPage, close };
