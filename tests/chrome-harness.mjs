@@ -49,14 +49,33 @@ function readJsonBody(request) {
   });
 }
 
-function harnessHtml(context) {
+function stateBindingsSource(enableStateApi) {
+  if (!enableStateApi) return "";
+  return `getState() { return viewState; },
+  setState(value, options) {
+    viewState = value;
+    viewStateDirty = Boolean(options && options.dirty);
+    pendingStatePush = fetch("/state", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ value, dirty: viewStateDirty, clear: value === undefined }),
+    }).then((res) => { if (!res.ok) throw new Error("state push failed"); });
+  },`;
+}
+
+function harnessHtml(context, initialState, enableStateApi) {
   const serialized = JSON.stringify(context);
+  const restored = initialState === undefined ? "undefined" : JSON.stringify(initialState);
   return `<!doctype html><html><body><main id="root"></main><script type="module">
 import { activate } from "/frontend/index.js";
 const context = ${serialized};
+let viewState = ${restored};
+let viewStateDirty = false;
+let pendingStatePush = Promise.resolve();
 const host = {
   apiVersion: 2,
   context,
+  ${stateBindingsSource(enableStateApi)}
   async request(method, params) {
     const response = await fetch("/rpc", {
       method: "POST",
@@ -71,16 +90,31 @@ const host = {
 };
 const frontend = activate(host);
 globalThis.__browserFrontend = frontend;
+globalThis.__flushStatePushes = () => pendingStatePush;
+globalThis.__prepareEvict = async () => {
+  await pendingStatePush;
+  const snapshot = typeof frontend.serializeState === "function" ? frontend.serializeState() : undefined;
+  if (snapshot !== undefined) viewState = snapshot;
+  const res = await fetch("/state", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ value: viewState, dirty: viewStateDirty, clear: viewState === undefined, prepareEvict: true }),
+  });
+  if (!res.ok) throw new Error("prepare-evict state push failed");
+  await frontend.dispose?.();
+};
 frontend.mount(document.getElementById("root"), context);
+globalThis.__browserFrontendReady = true;
 </script></body></html>`;
 }
 
-function startLoopbackServer(context, handleRpc) {
+function startLoopbackServer({ context, handleRpc, stateStore, enableStateApi }) {
   const frontendSource = readFileSync(FRONTEND_PATH);
-  const pageHtml = harnessHtml(context);
+  let activeContext = context;
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, `http://${LOOPBACK_HOST}`).pathname;
     if (pathname === "/") {
+      const pageHtml = harnessHtml(activeContext, stateStore.value, enableStateApi);
       response.writeHead(HTTP_OK, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       response.end(pageHtml);
       return;
@@ -94,9 +128,34 @@ function startLoopbackServer(context, handleRpc) {
       await respondRpc(request, response, handleRpc);
       return;
     }
+    if (pathname === "/state" && request.method === "POST") {
+      await respondState(request, response, stateStore);
+      return;
+    }
     response.writeHead(HTTP_NOT_FOUND).end();
   });
-  return new Promise((resolve) => server.listen(0, LOOPBACK_HOST, () => resolve(server)));
+  const setContext = (nextContext) => { activeContext = nextContext; };
+  return new Promise((resolve) => server.listen(0, LOOPBACK_HOST, () => resolve({ server, setContext })));
+}
+
+async function respondState(request, response, stateStore) {
+  try {
+    const payload = await readJsonBody(request);
+    stateStore.value = payload.clear ? undefined : payload.value;
+    stateStore.dirty = Boolean(payload.dirty);
+    stateStore.updates.push({
+      value: stateStore.value,
+      dirty: stateStore.dirty,
+      clear: Boolean(payload.clear),
+      prepareEvict: Boolean(payload.prepareEvict),
+    });
+    response.writeHead(HTTP_OK, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ok: true }));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    response.writeHead(HTTP_SERVER_ERROR, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: message }));
+  }
 }
 
 async function respondRpc(request, response, handleRpc) {
@@ -167,16 +226,7 @@ async function connectCdp(wsUrl) {
   return { socket, send };
 }
 
-export async function openBrowserHarness({ context, handleRpc }) {
-  const profileDir = mkdtempSync(join(tmpdir(), "xsec-browser-test-"));
-  const server = await startLoopbackServer(context, handleRpc);
-  const { port } = server.address();
-  const { child, wsUrl } = await launchHeadlessChrome(profileDir);
-  const cdp = await connectCdp(wsUrl);
-  const { targetId } = await cdp.send("Target.createTarget", { url: `http://${LOOPBACK_HOST}:${port}/` });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  await cdp.send("Runtime.enable", {}, sessionId);
-
+function createPageEvaluator(cdp, sessionId) {
   const evalPage = async (expression) => {
     const outcome = await cdp.send("Runtime.evaluate", {
       expression, awaitPromise: true, returnByValue: true,
@@ -186,7 +236,37 @@ export async function openBrowserHarness({ context, handleRpc }) {
     }
     return outcome.result?.value;
   };
+  const waitReady = async () => {
+    const deadline = Date.now() + DEVTOOLS_TIMEOUT_MS;
+    while (Date.now() <= deadline) {
+      if (await evalPage("Boolean(globalThis.__browserFrontendReady)")) return;
+      await sleep(DEVTOOLS_POLL_MS);
+    }
+    throw new Error("Timed out waiting for browser frontend mount");
+  };
+  return { evalPage, waitReady };
+}
 
+export async function openBrowserHarness({ context, handleRpc, initialState = undefined, enableStateApi = true }) {
+  const profileDir = mkdtempSync(join(tmpdir(), "xsec-browser-test-"));
+  const stateStore = { value: initialState, dirty: false, updates: [] };
+  const { server, setContext } = await startLoopbackServer({ context, handleRpc, stateStore, enableStateApi });
+  const baseUrl = `http://${LOOPBACK_HOST}:${server.address().port}/`;
+  const { child, wsUrl } = await launchHeadlessChrome(profileDir);
+  const cdp = await connectCdp(wsUrl);
+  const { targetId } = await cdp.send("Target.createTarget", { url: baseUrl });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  await cdp.send("Page.enable", {}, sessionId);
+  await cdp.send("Runtime.enable", {}, sessionId);
+  const { evalPage, waitReady } = createPageEvaluator(cdp, sessionId);
+
+  const recycle = async (nextContext) => {
+    if (nextContext) setContext(nextContext);
+    await evalPage("globalThis.__prepareEvict()");
+    await cdp.send("Page.navigate", { url: "about:blank" }, sessionId);
+    await cdp.send("Page.navigate", { url: baseUrl }, sessionId);
+    await waitReady();
+  };
   const close = async () => {
     await evalPage("globalThis.__browserFrontend?.dispose?.()");
     const exited = child.exitCode !== null ? Promise.resolve() : once(child, "exit");
@@ -196,6 +276,6 @@ export async function openBrowserHarness({ context, handleRpc }) {
     await new Promise((resolve) => server.close(resolve));
     rmSync(profileDir, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES, retryDelay: RM_RETRY_DELAY_MS });
   };
-
-  return { evalPage, close };
+  await waitReady();
+  return { evalPage, recycle, readHostState: () => stateStore, close };
 }

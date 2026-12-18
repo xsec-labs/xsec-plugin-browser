@@ -27,6 +27,38 @@ function sessionLabel(session) { return `${session.live ? "" : "已结束 · "}$
 const EMPTY_STATES = { loading: ["spin", "", "正在读取浏览器会话…"], connecting: ["spin", "", "正在连接浏览器…"], none: ["globe", "还没有浏览器会话", "Agent 打开浏览器后，页面会显示在这里。"], ended: ["panelTop", "浏览器会话已结束", "可以在右上角切换到其他会话。"], nopage: ["panelTop", "", "浏览器中没有页面"], unavailable: ["panelTop", "", "画面暂不可用"] };
 function emptyNodes(kind) { const [symbol, title, text] = EMPTY_STATES[kind]; return [symbol === "spin" ? element("div", "spin") : lucideIcon(symbol), ...(title ? [element("strong", "", title)] : []), element("span", "", text)]; }
 function workspaceKey(context) { const binding = context?.workspace?.binding || {}; return [binding.projectId, binding.assignmentId || binding.runId, binding.sessionId].map((value) => value || "").join(":"); }
+const VIEW_STATE_VERSION = 1, MAX_DRAFT_LENGTH = 4096;
+const URL_CREDENTIALS_RE = /^[a-z][a-z\d+.-]*:\/\/[^/?#@]*:[^/?#@]*@/i;
+const asRecord = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+const nonEmptyString = (value) => (typeof value === "string" && value ? value : null);
+const pageAddressValue = (page) => (page?.url && page.url !== "about:blank" ? page.url : "");
+function readHostState(host) { return typeof host?.getState === "function" ? host.getState() : undefined; }
+function writeHostState(host, value, options) { if (typeof host?.setState === "function") host.setState(value, options); }
+export function sanitizeAddressDraft(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_DRAFT_LENGTH) return "";
+  return URL_CREDENTIALS_RE.test(value.trim()) ? "" : value;
+}
+export function parseWorkspaceViewState(raw, expectedKey = "") {
+  const record = asRecord(raw);
+  if (!record || record.kind !== "workspace") return null;
+  const storedKey = nonEmptyString(record.workspaceKey);
+  if (storedKey && expectedKey && storedKey !== expectedKey) return null;
+  const sessionId = nonEmptyString(record.sessionId);
+  const pageId = nonEmptyString(record.pageId);
+  return {
+    sessionId,
+    userSelected: Boolean(record.userSelected && sessionId),
+    pageId,
+    follow: typeof record.follow === "boolean" ? record.follow : true,
+    addressDraft: pageId ? sanitizeAddressDraft(record.addressDraft) : "",
+  };
+}
+export function parseSettingsViewState(raw) {
+  const record = asRecord(raw);
+  const fields = record?.kind === "settings" ? asRecord(record.draftFields) : null;
+  if (!fields || typeof fields.chromePath !== "string" || fields.chromePath.length > MAX_DRAFT_LENGTH) return null;
+  return { chromePath: fields.chromePath };
+}
 const COMPONENT_POLL_MS = 1000, MIB = 1024 * 1024, COMPONENT_RETRY_HINT = "请在浏览器会话工作区点击「重试」，或让 Agent 重新创建浏览器会话以再次触发下载。";
 const COMPONENT_PHASES = { idle: "空闲", checking: "正在检查受管缓存与下载源", downloading: "正在下载", verifying: "正在校验文件完整性", extracting: "正在解压", activating: "正在激活", ready: "已就绪", failed: "准备失败" };
 const COMPONENT_SOURCES = { mirror: "镜像", official: "官方", upstream: "上游", cache: "本地缓存" };
@@ -107,26 +139,103 @@ async function browserNavigateBack(host, params) { return browserMcpResult(await
 async function browserEvaluate(host, params) { return browserMcpResult(await host.request("xsec.browser.mcp.evaluate", params)); }
 function browserRpc(host) { return { sessionsList: () => host.request("xsec.browser.sessions.list", {}), pagesList: (browserSessionId) => host.request("xsec.browser.pages.list", { browserSessionId }), createPage: async (browserSessionId) => { const result = await browserTabs(host, { browser_session_id: browserSessionId, action: "new" }); return { page_id: result.current_page_id }; }, selectPage: (browserSessionId, pageId) => browserTabs(host, { browser_session_id: browserSessionId, action: "select", page_id: pageId }), navigatePage: (browserSessionId, pageId, url) => browserNavigate(host, { browser_session_id: browserSessionId, page_id: pageId, url }), pageAction: (browserSessionId, pageId, action) => action === "back" ? browserNavigateBack(host, { browser_session_id: browserSessionId, page_id: pageId }) : action === "forward" ? browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { history.forward(); return true; }" }) : action === "reload" ? browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { location.reload(); return true; }" }) : browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { window.stop(); return true; }" }), closePage: (browserSessionId, pageId) => browserTabs(host, { browser_session_id: browserSessionId, action: "close", page_id: pageId }), openSurface: (browserSessionId, pageId) => host.request("xsec.browser.surface.open", { browserSessionId, pageId, viewportWidth: VIEWPORT_WIDTH, viewportHeight: VIEWPORT_HEIGHT }), readySurface: (surfaceId) => host.request("xsec.browser.surface.ready", { surfaceId }), sendSurfaceInput: (surfaceId, input) => host.request("xsec.browser.surface.input", { surfaceId, input }), closeSurface: (surfaceId) => host.request("xsec.browser.surface.close", { surfaceId }), acknowledgeSurface: (surfaceId) => host.request("xsec.browser.surface.acknowledge", { surfaceId }), setPresentationFocus: (focus) => host.request("xsec.browser.presentation.set", { focus }), createSession: () => browserSessionCreate(host, { viewport_width: VIEWPORT_WIDTH, viewport_height: VIEWPORT_HEIGHT }), readSettings: () => host.request("xsec.browser.settings.get", {}), writeSettings: (chromePath) => host.request("xsec.browser.settings.set", { chromePath }), readRuntime: (browserSessionId) => host.request("xsec.browser.runtime.get", { browserSessionId }), runtimeDiagnostics: (browserSessionId) => host.request("xsec.browser.runtime.diagnostics", { browserSessionId }), upgradeSession: (browserSessionId) => host.request("xsec.browser.session.upgrade", { browserSessionId }), onData: (stream, callback) => host.onData(stream, callback) }; }
 class BrowserController {
-  constructor(rpc, context) {
-    this.rpc = rpc; this.context = context || {}; this.key = workspaceKey(this.context);
+  constructor(rpc, context, host) {
+    this.rpc = rpc; this.host = host; this.context = context || {}; this.key = workspaceKey(this.context);
     this.state = { sessions: [], sessionId: null, userSelected: false, pages: [], groups: [], pageId: null, pageUrl: null, follow: true, focus: false, address: "", pollError: "", actionError: "", surfaceError: "", busy: "", loading: true, pending: null, observed: null, surfaceState: "", menuOpen: false, detailOpen: false, component: null, componentError: "", componentBusy: false };
     this.timer = 0; this.revision = 0; this.refreshing = false; this.refreshQueued = false; this.refreshChain = Promise.resolve(); this.refreshLoopPromise = Promise.resolve(); this.disposed = false; this.surface = undefined; this.subscription = undefined; this.surfaceGeneration = 0; this.surfaceErrorKey = ""; this.noticeKey = ""; this.noticeDetail = ""; this.emptyKind = ""; this.loading = false; this.stopRequestedAt = 0;
     this.moveTimer = 0; this.pendingMove = undefined; this.inputTail = Promise.resolve(); this.surfaceCloseTail = Promise.resolve(); this.surfaceClosePromises = new Map(); this.orphanedSurfaces = new Map(); this.closingPages = new Set(); this.surfaceTransitionTail = Promise.resolve(); this.surfaceTeardownPromise = undefined; this.closingSurfaceId = ""; this.addressEditPageId = null; this.presentationTails = new Map(); this.sessionControlsKey = ""; this.tabControlsKey = ""; this.canvasContext = undefined; this.composing = false; this.compositionSurfaceId = ""; this.compositionCancelled = false; this.ignoredText = undefined; this.pressedKeys = new Map(); this.mouseButtons = 0; this.mouseSurfaceId = ""; this.lastPoint = { x: 0, y: 0 }; this.frameViewport = undefined; this.frameSurfaceId = ""; this.nextFrameAckAt = 0; this.focusTail = Promise.resolve(); this.focusTarget = false; this.focusRevision = 0; this.visibilityRevision = 0; this.settingsReady = false; this.settingsRevision = 0; this.componentTimer = 0;
+    this.addressDraft = ""; this.savedChromePath = ""; this.pendingSettingsDraft = null; this.lastWorkspaceStateKey = ""; this.lastSettingsStateKey = "";
     this.onEscape = (event) => { if (event.key !== "Escape") return; if (this.state.menuOpen) { event.preventDefault(); this.closeMenu(true); return; } if (this.focusTarget) void this.setFocus(false).catch((error) => this.fail(error, "presentation")); };
     this.onPointerDown = (event) => { if (!this.state.menuOpen || !this.controls) return; const path = event.composedPath(); if (!path.includes(this.controls.menu) && !path.includes(this.controls.more)) this.closeMenu(); };
     this.onVisibilityChange = () => void this.handleVisibilityChange(); this.onWindowBlur = () => { this.closeMenu(); const modifiers = this.activeModifierMask(); this.releaseMouseButtons({ modifiers }); this.releasePressedKeys(); };
   }
   mount(root, context) {
-    this.root = root; this.context = context || this.context;
-    if (this.settingsPage()) { this.buildSettings(); return; }
-    this.buildWorkspace(); console.debug("browser.workspace.mounted", { workspace: this.key }); void this.refresh();
+    this.root = root; this.context = context || this.context; this.key = workspaceKey(this.context);
+    if (this.settingsPage()) { this.restoreSettingsState(); this.buildSettings(); return; }
+    this.restoreWorkspaceState(); this.buildWorkspace(); console.debug("browser.workspace.mounted", { workspace: this.key }); void this.refresh();
   }
   async update(context) {
     const visibilityRevision = ++this.visibilityRevision; const next = context || {}; const changed = workspaceKey(next) !== this.key;
-    this.context = next; this.key = workspaceKey(next); if (this.settingsPage()) return this.loadSettings();
-    if (changed) { this.invalidateRefresh(); this.state.userSelected = false; this.state.sessionId = null; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); }
+    this.context = next; this.key = workspaceKey(next);
+    if (this.settingsPage()) {
+      if (this.settingsReady && this.controls?.settingsInput && this.controls.settingsInput.value !== this.savedChromePath) this.pendingSettingsDraft = this.controls.settingsInput.value;
+      return this.loadSettings();
+    }
+    if (changed) { this.invalidateRefresh(); this.state.userSelected = false; this.state.sessionId = null; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); this.persistWorkspaceState(); }
     if (this.visible()) await this.manualRefresh();
     else await this.teardownWorkspace(visibilityRevision);
+  }
+  restoreWorkspaceState() {
+    const saved = parseWorkspaceViewState(readHostState(this.host), this.key);
+    if (!saved) return;
+    Object.assign(this.state, { sessionId: saved.sessionId, userSelected: saved.userSelected, pageId: saved.pageId, follow: saved.follow });
+    this.addressDraft = saved.addressDraft;
+    if (saved.addressDraft) this.state.address = saved.addressDraft;
+    console.debug("browser.view_state.restored", { kind: "workspace", hasSession: Boolean(saved.sessionId), hasPage: Boolean(saved.pageId), follow: saved.follow, hasAddressDraft: Boolean(saved.addressDraft) });
+    if (saved.addressDraft) this.persistWorkspaceState();
+    else this.lastWorkspaceStateKey = JSON.stringify({ snapshot: this.serializeWorkspaceState(), dirty: false });
+  }
+  serializeWorkspaceState() {
+    const addressDraft = this.state.pageId ? sanitizeAddressDraft(this.addressDraft) : "";
+    return {
+      version: VIEW_STATE_VERSION,
+      kind: "workspace",
+      workspaceKey: this.key,
+      sessionId: this.state.sessionId,
+      userSelected: Boolean(this.state.userSelected && this.state.sessionId),
+      pageId: this.state.pageId,
+      follow: Boolean(this.state.follow),
+      addressDraft,
+    };
+  }
+  persistWorkspaceState() {
+    if (this.disposed || this.settingsPage()) return;
+    const snapshot = this.serializeWorkspaceState();
+    const dirty = Boolean(snapshot.addressDraft);
+    const key = JSON.stringify({ snapshot, dirty });
+    if (key === this.lastWorkspaceStateKey) return;
+    this.lastWorkspaceStateKey = key;
+    writeHostState(this.host, snapshot, { dirty });
+  }
+  restoreSettingsState() {
+    const saved = parseSettingsViewState(readHostState(this.host));
+    if (!saved) return;
+    this.pendingSettingsDraft = saved.chromePath;
+    console.debug("browser.view_state.restored", { kind: "settings", hasDraft: true });
+  }
+  serializeSettingsState() {
+    if (!this.settingsReady) {
+      if (this.pendingSettingsDraft === null) return undefined;
+      return { version: VIEW_STATE_VERSION, kind: "settings", draftFields: { chromePath: this.pendingSettingsDraft } };
+    }
+    const value = this.controls?.settingsInput?.value ?? "";
+    if (value === this.savedChromePath) return undefined;
+    return { version: VIEW_STATE_VERSION, kind: "settings", draftFields: { chromePath: value } };
+  }
+  persistSettingsState() {
+    if (this.disposed || !this.settingsPage()) return;
+    const snapshot = this.serializeSettingsState();
+    const dirty = Boolean(snapshot);
+    const key = JSON.stringify({ snapshot: snapshot ?? null, dirty });
+    if (key === this.lastSettingsStateKey) return;
+    this.lastSettingsStateKey = key;
+    writeHostState(this.host, snapshot, { dirty });
+  }
+  serializeState() {
+    if (this.disposed) return undefined;
+    return this.settingsPage() ? this.serializeSettingsState() : this.serializeWorkspaceState();
+  }
+  updateAddressDraft(value) {
+    this.addressDraft = value !== pageAddressValue(this.page()) ? value : "";
+    this.persistWorkspaceState();
+  }
+  clearAddressDraft(syncInput = false) {
+    this.addressDraft = "";
+    if (syncInput) {
+      this.updateAddress(true);
+      if (this.controls?.address) this.controls.address.value = this.state.address;
+    }
+    this.persistWorkspaceState();
   }
   async dispose() {
     this.disposed = true; this.invalidateRefresh(); this.clearTimer(); this.clearComponentTimer(); this.releaseMouseButtons(); this.clearPendingMove(); window.removeEventListener("keydown", this.onEscape); window.removeEventListener("pointerdown", this.onPointerDown, true); window.removeEventListener("blur", this.onWindowBlur); document.removeEventListener("visibilitychange", this.onVisibilityChange); try { if (!this.settingsPage()) await this.teardownWorkspace(); } finally { this.root?.replaceChildren(); } console.debug("browser.frontend.disposed");
@@ -174,7 +283,7 @@ class BrowserController {
   clearSurfaceError() { this.surfaceErrorKey = ""; this.state.surfaceError = ""; if (["error", "closed"].includes(this.state.surfaceState)) this.state.surfaceState = ""; }
   async teardownWorkspace(visibilityRevision) { try { await this.setFocus(false); } finally { if (visibilityRevision === undefined || visibilityRevision === this.visibilityRevision && !this.visible()) await this.closeSurface(); } }
   async resetPages() {
-    this.clearSurfaceError(); this.closingPages.clear(); Object.assign(this.state, { pages: [], groups: [], pageId: null, pageUrl: null, pending: null, observed: null, address: "" }); await this.closeSurface();
+    this.clearSurfaceError(); this.closingPages.clear(); this.addressDraft = ""; Object.assign(this.state, { pages: [], groups: [], pageId: null, pageUrl: null, pending: null, observed: null, address: "" }); await this.closeSurface();
   }
   async handleVisibilityChange() {
     const visibilityRevision = ++this.visibilityRevision;
@@ -195,9 +304,12 @@ class BrowserController {
       const sessions = items(await this.rpc.sessionsList(), "浏览器会话"); if (id !== this.revision) return;
       this.state.sessions = sessions; this.state.loading = false;
       const next = selectSession(sessions, this.state.sessionId, this.binding().assignmentId || this.binding().runId, this.state.userSelected);
-      if (next !== this.state.sessionId) { this.state.sessionId = next; this.state.actionError = ""; await this.resetPages(); }
+      if (next !== this.state.sessionId) {
+        if (!sessions.some((item) => item.id === this.state.sessionId)) this.state.userSelected = false;
+        this.state.sessionId = next; this.state.actionError = ""; await this.resetPages(); this.persistWorkspaceState();
+      }
       const session = this.session(); await this.refreshComponent(id, !session?.live); if (id !== this.revision) return;
-      if (!session?.live) { this.state.pollError = ""; await this.resetPages(); this.render(); this.schedule(componentActive(this.state.component) ? COMPONENT_POLL_MS : sessions.some((item) => item.live) ? LIVE_SESSION_POLL_MS : CLOSED_SESSION_POLL_MS); return; }
+      if (!session?.live) { this.state.pollError = ""; await this.resetPages(); this.persistWorkspaceState(); this.render(); this.schedule(componentActive(this.state.component) ? COMPONENT_POLL_MS : sessions.some((item) => item.live) ? LIVE_SESSION_POLL_MS : CLOSED_SESSION_POLL_MS); return; }
       await this.refreshPages(session, id); if (id !== this.revision) return; this.state.pollError = ""; this.render(); this.schedule(PAGE_POLL_MS);
     } catch (error) { if (id === this.revision) { this.state.loading = false; this.fail(error, "sync"); } }
   }
@@ -209,12 +321,23 @@ class BrowserController {
     const pending = this.state.pending?.expiresAt > Date.now() ? this.state.pending.pageId : null; if (!pending || snapshot.pages.some((page) => page.id === pending)) this.state.pending = null;
     const busy = this.inputBusy(); const adoptPopup = opened && !busy;
     if (adoptPopup) this.state.follow = false; const next = selectPage(snapshot.pages, snapshot.groups, this.state.pageId, busy ? false : this.state.follow, adoptPopup ? opened : pending);
-    if (next !== this.state.pageId) { this.state.pageId = next; this.state.actionError = ""; this.clearSurfaceError(); } this.updateAddress(); await this.ensureSurface();
+    if (next !== this.state.pageId) { this.state.pageId = next; this.addressDraft = ""; this.state.actionError = ""; this.clearSurfaceError(); }
+    this.updateAddress(); this.persistWorkspaceState(); await this.ensureSurface();
   }
   updateAddress(force = false) {
-    const page = this.page(); const url = page?.url || null; if (url === this.state.pageUrl && !force && this.addressEditPageId === this.state.pageId) return;
-    this.state.pageUrl = url; const editing = document.activeElement === this.controls?.address; const editingCurrentPage = editing && this.addressEditPageId === this.state.pageId;
-    if (!editingCurrentPage) { this.state.address = url && url !== "about:blank" ? url : ""; if (editing) { this.controls.address.value = this.state.address; this.addressEditPageId = this.state.pageId; } }
+    const page = this.page(); const url = page?.url || null;
+    if (url === this.state.pageUrl && !force && this.addressEditPageId === this.state.pageId) return;
+    const previousUrl = this.state.pageUrl; this.state.pageUrl = url;
+    const editing = document.activeElement === this.controls?.address;
+    if (editing && this.addressEditPageId === this.state.pageId) return;
+    const pageUrl = pageAddressValue(page);
+    if (this.addressDraft && !force) {
+      const urlNavigated = previousUrl !== null && url !== previousUrl;
+      if (!urlNavigated && this.addressDraft !== pageUrl) { this.state.address = this.addressDraft; return; }
+      this.addressDraft = ""; this.persistWorkspaceState();
+    }
+    this.state.address = pageUrl;
+    if (editing) { this.controls.address.value = this.state.address; this.addressEditPageId = this.state.pageId; }
   }
   async refreshComponent(revision, force) {
     if (!force && !componentActive(this.state.component)) return;
@@ -237,22 +360,26 @@ class BrowserController {
     catch (error) { if (current() && Date.now() - this.stopRequestedAt < 5000 && /ERR_ABORTED|aborted|interrupted/i.test(errorText(error))) console.info("browser.action.stopped", { action: name }); else if (current()) this.fail(error, "action"); else console.error("browser.action.stale_failed", { action: name, message: errorText(error) }); } finally { this.state.busy = ""; if (!this.disposed) this.render(); }
   }
   async chooseSession(id) {
-    this.invalidateRefresh(); this.state.userSelected = true; this.state.sessionId = id; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); console.info("browser.session.selected", { source: "user" }); await this.manualRefresh();
+    this.invalidateRefresh(); this.state.userSelected = true; this.state.sessionId = id; this.state.follow = true; this.state.actionError = ""; await this.resetPages(); this.persistWorkspaceState(); console.info("browser.session.selected", { source: "user" }); await this.manualRefresh();
   }
   async choosePage(id) {
     if (this.closingPages.has(id)) return;
     const session = this.session(); if (!session?.live) return;
     await this.rpc.selectPage(session.id, id);
-    this.state.pending = null; this.state.follow = false; this.state.pageId = id; this.state.actionError = ""; this.clearSurfaceError(); this.updateAddress(); console.info("browser.page.selected", { source: "user" }); await this.ensureSurface(); this.render();
+    this.state.pending = null; this.state.follow = false; this.state.pageId = id; this.addressDraft = ""; this.state.actionError = ""; this.clearSurfaceError(); this.updateAddress(); this.persistWorkspaceState(); console.info("browser.page.selected", { source: "user" }); await this.ensureSurface(); this.render();
   }
   async createPage() {
     const session = this.session(); const key = this.key; if (!session?.live) return;
-    await this.action("new", async (scope) => { const result = await this.rpc.createPage(session.id); if (this.key !== key || this.session()?.id !== session.id || this.state.pageId !== scope.pageId) return; this.state.pending = { pageId: result.page_id, expiresAt: Date.now() + NEW_PAGE_GRACE_MS }; this.state.follow = false; this.state.pageId = result.page_id; scope.pageId = result.page_id; this.clearSurfaceError(); });
+    await this.action("new", async (scope) => { const result = await this.rpc.createPage(session.id); if (this.key !== key || this.session()?.id !== session.id || this.state.pageId !== scope.pageId) return; this.state.pending = { pageId: result.page_id, expiresAt: Date.now() + NEW_PAGE_GRACE_MS }; this.state.follow = false; this.state.pageId = result.page_id; this.addressDraft = ""; scope.pageId = result.page_id; this.clearSurfaceError(); this.persistWorkspaceState(); });
   }
   async navigate() {
     const session = this.session(); const page = this.page(); if (!session?.live || !page) return;
-    if (this.addressEditPageId && this.addressEditPageId !== page.id) { this.addressEditPageId = null; this.updateAddress(true); return; }
-    const address = this.state.address; await this.action("navigate", () => this.rpc.navigatePage(session.id, page.id, normalizeUrl(address)));
+    if (this.addressEditPageId && this.addressEditPageId !== page.id) { this.addressEditPageId = null; this.clearAddressDraft(true); return; }
+    const address = this.state.address;
+    await this.action("navigate", async () => {
+      await this.rpc.navigatePage(session.id, page.id, normalizeUrl(address));
+      if (this.state.pageId === page.id && this.state.address === address) { this.addressDraft = ""; this.persistWorkspaceState(); }
+    });
   }
   async pageAction(action) {
     const session = this.session(); const page = this.page(); if (!session?.live || !page) return;
@@ -265,7 +392,7 @@ class BrowserController {
       await this.action("close", async (scope) => {
         await this.rpc.closePage(session.id, id);
         if (this.key !== key || this.session()?.id !== session.id) return;
-        if (next && this.state.pageId === id) { this.state.follow = false; this.state.pageId = next; this.clearSurfaceError(); this.updateAddress(); }
+        if (next && this.state.pageId === id) { this.state.follow = false; this.state.pageId = next; this.addressDraft = ""; this.clearSurfaceError(); this.updateAddress(); this.persistWorkspaceState(); }
         scope.key = this.key; scope.sessionId = this.state.sessionId; scope.pageId = this.state.pageId;
       });
     } finally { this.closingPages.delete(id); if (!this.disposed) this.render(); }
@@ -380,7 +507,14 @@ class BrowserController {
   }
   async loadSettings() {
     const revision = ++this.settingsRevision; this.clearComponentTimer(); this.state.component = null; this.controls.component.show(null); this.settingsReady = false; this.controls.settingsInput.disabled = true; this.controls.settingsSave.disabled = true; this.controls.settingsRetry.hidden = true; this.settingsMessage("正在读取浏览器路径…", false);
-    try { const result = await this.rpc.readSettings(); if (revision !== this.settingsRevision) return; this.controls.settingsInput.value = result.chromePath || ""; this.settingsReady = true; this.controls.settingsInput.disabled = false; this.controls.settingsSave.disabled = false; this.settingsMessage("", false); this.showSettingsComponent(result?.component, revision); console.info("browser.settings.read.completed"); }
+    try {
+      const result = await this.rpc.readSettings(); if (revision !== this.settingsRevision) return;
+      this.savedChromePath = result.chromePath || "";
+      const draft = this.pendingSettingsDraft; this.pendingSettingsDraft = null;
+      this.controls.settingsInput.value = draft !== null ? draft : this.savedChromePath;
+      this.settingsReady = true; this.controls.settingsInput.disabled = false; this.controls.settingsSave.disabled = false; this.settingsMessage("", false);
+      this.persistSettingsState(); this.showSettingsComponent(result?.component, revision); console.info("browser.settings.read.completed");
+    }
     catch (error) { if (revision !== this.settingsRevision) return; this.settingsMessage(`读取浏览器路径失败：${errorText(error)}`, true); this.controls.settingsRetry.hidden = false; console.error("browser.settings.read.failed", { message: errorText(error) }); }
   }
   showSettingsComponent(raw, revision) {
@@ -399,7 +533,12 @@ class BrowserController {
     try { chromePath = validateChromePath(this.controls.settingsInput.value); }
     catch (error) { this.settingsMessage(errorText(error), true); return; }
     const revision = this.settingsRevision; const button = this.controls.settingsSave; button.disabled = true; this.controls.settingsInput.disabled = true; this.settingsMessage("正在保存…", false); console.info("browser.settings.save.started");
-    try { const result = await this.rpc.writeSettings(chromePath); if (revision !== this.settingsRevision) return; this.controls.settingsInput.value = result.chromePath || ""; this.settingsMessage("浏览器路径已保存；新建浏览器会话时生效", false); console.info("browser.settings.save.completed"); }
+    try {
+      const result = await this.rpc.writeSettings(chromePath); if (revision !== this.settingsRevision) return;
+      this.savedChromePath = result.chromePath || ""; this.pendingSettingsDraft = null;
+      this.controls.settingsInput.value = this.savedChromePath; this.persistSettingsState();
+      this.settingsMessage("浏览器路径已保存；新建浏览器会话时生效", false); console.info("browser.settings.save.completed");
+    }
     catch (error) { if (revision !== this.settingsRevision) return; this.settingsMessage(`保存浏览器路径失败：${errorText(error)}`, true); console.error("browser.settings.save.failed", { message: errorText(error) }); } finally { if (revision === this.settingsRevision) { this.controls.settingsInput.disabled = false; button.disabled = false; } }
   }
 }
@@ -420,8 +559,8 @@ function workspaceControls(controller) {
   const chip = element("div", "chip"); const dot = element("i", "dot"); const chipText = element("span", "chip-text"); const select = element("select"); select.setAttribute("aria-label", "浏览器会话"); select.onchange = () => void controller.chooseSession(select.value).catch((error) => controller.fail(error, "session-select")); chip.append(dot, chipText, lucideIcon("chevronDown"), select);
   const more = icon("ellipsis", "更多", () => controller.toggleMenu()); more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false"); tabbar.append(tabs, newTab, element("span", "spacer"), chip, more);
   const nav = element("div", "nav"); const back = icon("arrowLeft", "浏览器后退", () => void controller.pageAction("back")); const forward = icon("arrowRight", "浏览器前进", () => void controller.pageAction("forward")); const reload = icon("rotateCw", "刷新页面", () => void (controller.loading ? controller.stopLoading() : controller.pageAction("reload")));
-  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; if (controller.state.actionError) { controller.state.actionError = ""; controller.render(); } }; address.onblur = () => { controller.addressEditPageId = null; controller.updateAddress(true); address.value = controller.state.address; }; address.onkeydown = (event) => { if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
-  const follow = element("button", "follow"); follow.type = "button"; follow.setAttribute("aria-label", "跟随 Agent"); follow.title = "跟随 Agent 当前操作的页面"; follow.append(lucideIcon("radio"), element("span", "", "跟随 Agent")); follow.onclick = () => { controller.state.follow = !controller.state.follow; if (controller.state.follow) controller.state.pending = null; controller.render(); void controller.manualRefresh(); };
+  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; controller.updateAddressDraft(address.value); if (controller.state.actionError) { controller.state.actionError = ""; controller.render(); } }; address.onblur = () => { controller.addressEditPageId = null; if (!controller.addressDraft) { controller.updateAddress(true); address.value = controller.state.address; } }; address.onkeydown = (event) => { if (event.key === "Escape" && controller.addressDraft) { event.preventDefault(); controller.clearAddressDraft(true); return; } if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
+  const follow = element("button", "follow"); follow.type = "button"; follow.setAttribute("aria-label", "跟随 Agent"); follow.title = "跟随 Agent 当前操作的页面"; follow.append(lucideIcon("radio"), element("span", "", "跟随 Agent")); follow.onclick = () => { controller.state.follow = !controller.state.follow; if (controller.state.follow) controller.state.pending = null; controller.persistWorkspaceState(); controller.render(); void controller.manualRefresh(); };
   const progress = element("div", "progress"); progress.hidden = true; nav.append(back, forward, reload, address, follow, progress);
   const component = componentPanel(() => controller.retryComponent()); const stage = element("div", "stage"); const canvas = element("canvas"); const keyboard = element("textarea", "keyboard"); const empty = element("div", "empty"); canvas.setAttribute("aria-label", "真实浏览器页面"); keyboard.setAttribute("aria-label", "浏览器键盘输入");
   const notices = element("div", "notices"); notices.hidden = true; const notice = element("div", "notice"); notice.setAttribute("role", "alert"); notice.hidden = true;
@@ -450,5 +589,5 @@ function bindSurfaceInput(controller, canvas, keyboard) {
   keyboard.oninput = (event) => { if (controller.composing) return; const text = event.target.value; event.target.value = ""; if (controller.ignoredText === text) { controller.ignoredText = undefined; return; } controller.ignoredText = undefined; if (text) controller.sendInput({ kind: "insert_text", text }); };
 }
 function settingsControls(controller) { const app = element("main", "settings"); const title = element("h1", "", "自定义浏览器路径"); const description = element("p", "", "仅在自动发现的浏览器不适用时填写可执行文件路径；留空会使用系统默认发现结果。"); const form = element("div", "settings-form"); const settingsInput = element("input"); const settingsSave = element("button", "", "保存"); const retryButton = element("button", "", "重新读取"); const settingsStatus = element("div", "settings-status");
-  const agent = navigator.userAgent; settingsInput.setAttribute("aria-label", "自定义 Chrome 路径"); settingsInput.placeholder = agent.includes("Windows") ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" : agent.includes("Mac") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"; settingsSave.type = "button"; settingsSave.onclick = () => void controller.saveSettings(); retryButton.type = "button"; retryButton.hidden = true; retryButton.onclick = () => void controller.loadSettings(); const label = element("label", "", "自定义 Chrome 路径"); settingsInput.id = "chrome-path"; label.htmlFor = settingsInput.id; settingsInput.spellcheck = false; settingsSave.className = "primary"; form.append(settingsInput, settingsSave, retryButton); const component = componentPanel(); app.append(title, description, label, form, settingsStatus, component.node); return { app, settingsInput, settingsSave, settingsRetry: retryButton, settingsStatus, component };
-} export function activate(host) { console.debug("browser.frontend.activated", { apiVersion: host.apiVersion }); const initialContext = host.context?.kind === "settings-page" ? host.context : host.context || {}; const controller = new BrowserController(browserRpc(host), initialContext); return { mount(root, context) { return controller.mount(root, context); }, update(context) { return controller.update(context); }, dispose() { return controller.dispose(); } }; }
+  const agent = navigator.userAgent; settingsInput.setAttribute("aria-label", "自定义 Chrome 路径"); settingsInput.placeholder = agent.includes("Windows") ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" : agent.includes("Mac") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"; settingsInput.oninput = () => { controller.persistSettingsState(); }; settingsSave.type = "button"; settingsSave.onclick = () => void controller.saveSettings(); retryButton.type = "button"; retryButton.hidden = true; retryButton.onclick = () => void controller.loadSettings(); const label = element("label", "", "自定义 Chrome 路径"); settingsInput.id = "chrome-path"; label.htmlFor = settingsInput.id; settingsInput.spellcheck = false; settingsSave.className = "primary"; form.append(settingsInput, settingsSave, retryButton); const component = componentPanel(); app.append(title, description, label, form, settingsStatus, component.node); return { app, settingsInput, settingsSave, settingsRetry: retryButton, settingsStatus, component };
+} export function activate(host) { console.debug("browser.frontend.activated", { apiVersion: host.apiVersion }); const initialContext = host.context?.kind === "settings-page" ? host.context : host.context || {}; const controller = new BrowserController(browserRpc(host), initialContext, host); return { mount(root, context) { return controller.mount(root, context); }, update(context) { return controller.update(context); }, serializeState() { return controller.serializeState(); }, dispose() { return controller.dispose(); } }; }
