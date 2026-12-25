@@ -11,15 +11,18 @@
     "com.xsec.desktop": {
       "schemaVersion": 3,
       "displayName": "浏览器会话",
+      "displayNameI18n": {
+        "en": "Browser Session",
+        "zh-CN": "浏览器会话"
+      },
       "publisher": "XSEC",
       "icon": "globe",
       "engines": {
         "xsec": ">=0.1.0",
-        "pluginApi": "^1.4.0"
+        "pluginApi": "^2.0.0"
       },
       "entrypoints": {
-        "frontend": "./com.xsec.desktop/frontend/index.js",
-        "native": "builtin:com.xsec.workspace.browser"
+        "frontend": "./com.xsec.desktop/frontend/index.js"
       },
       "activationEvents": [
         "onWorkspaceTool:browser",
@@ -28,7 +31,9 @@
       "permissions": {
         "workspace.project.read": {},
         "workspace.session.read": {},
+        "browser.session.read": {},
         "browser.control": {},
+        "browser.runtime.manage": {},
         "pluginData.read": {},
         "pluginData.write": {},
         "mcp.servers.register": {},
@@ -38,57 +43,61 @@
         "version": 2,
         "module": "single-esm",
         "methods": {
-          "xsec.browser.sessions.list": {
-            "capability": "browser.control",
-            "binding": "session"
+          "host.browser.session.list": {
+            "capability": "browser.session.read",
+            "binding": "session",
+            "timeoutClass": "short"
           },
-          "xsec.browser.pages.list": {
-            "capability": "browser.control",
-            "binding": "session"
+          "host.browser.session.get": {
+            "capability": "browser.session.read",
+            "binding": "session",
+            "timeoutClass": "short"
           },
-          "xsec.browser.surface.open": {
+          "host.browser.session.allocate": {
             "capability": "browser.control",
-            "binding": "session"
+            "binding": "session",
+            "timeoutClass": "longRunning"
           },
-          "xsec.browser.surface.ready": {
+          "host.browser.session.close": {
             "capability": "browser.control",
-            "binding": "session"
+            "binding": "session",
+            "timeoutClass": "short"
           },
-          "xsec.browser.surface.input": {
+          "host.browser.page.list": {
+            "capability": "browser.session.read",
+            "binding": "session",
+            "timeoutClass": "short"
+          },
+          "host.browser.surface.attach": {
             "capability": "browser.control",
-            "binding": "session"
+            "binding": "session",
+            "timeoutClass": "short"
           },
-          "xsec.browser.surface.acknowledge": {
+          "host.browser.surface.detach": {
             "capability": "browser.control",
-            "binding": "session"
+            "binding": "session",
+            "timeoutClass": "short"
           },
-          "xsec.browser.surface.close": {
+          "host.browser.surface.input": {
             "capability": "browser.control",
-            "binding": "session"
+            "binding": "session",
+            "timeoutClass": "short",
+            "rateClass": "highFreq"
           },
-          "xsec.browser.presentation.set": {
-            "capability": "browser.control",
-            "binding": "session"
+          "host.browser.runtime.status": {
+            "capability": "browser.runtime.manage",
+            "binding": "plugin",
+            "timeoutClass": "short"
           },
-          "xsec.browser.settings.get": {
+          "host.config.get": {
             "capability": "pluginData.read",
-            "binding": "plugin"
+            "binding": "plugin",
+            "timeoutClass": "short"
           },
-          "xsec.browser.settings.set": {
+          "host.config.set": {
             "capability": "pluginData.write",
-            "binding": "plugin"
-          },
-          "xsec.browser.runtime.get": {
-            "capability": "browser.control",
-            "binding": "session"
-          },
-          "xsec.browser.runtime.diagnostics": {
-            "capability": "browser.control",
-            "binding": "session"
-          },
-          "xsec.browser.session.upgrade": {
-            "capability": "browser.control",
-            "binding": "session"
+            "binding": "plugin",
+            "timeoutClass": "short"
           },
           "xsec.browser.mcp.session-create": {
             "capability": "browser.control",
@@ -134,6 +143,9 @@
             "retain": "always",
             "preferredSideWidth": 880,
             "preferredBottomHeight": 480,
+            "statePolicy": {
+              "hiddenStreamTtlMs": 3000
+            },
             "surfaces": [
               "interactive-dock",
               "batch-observe"
