@@ -1,4 +1,4 @@
-// CloakBrowser Chromium 首次下载进度：解析 xsec.browser.settings.get 的可选 component 字段并在界面显示（xsec-plugin-browser#14）。
+// CloakBrowser Chromium 首次下载进度：解析 host.config.get 的可选 component 字段并在界面显示（xsec-plugin-browser#14）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -79,12 +79,12 @@ test("describeComponent shows the failure message and falls back when it is empt
 
 function host(context, handlers) {
   const calls = [];
-  return { calls, apiVersion: 2, context, request: async (method, params) => { calls.push(method); const handler = handlers[method] ?? (method === "xsec.browser.presentation.set" ? {} : undefined); if (!handler) throw new Error(`unexpected ${method}`); return typeof handler === "function" ? handler(params) : handler; }, onData: () => ({ dispose() {} }) };
+  return { calls, apiVersion: 2, context, request: async (method, params) => { calls.push(method); const handler = handlers[method] ?? (method === "host.browser.surface.input" ? {} : undefined); if (!handler) throw new Error(`unexpected ${method}`); return typeof handler === "function" ? handler(params) : handler; }, onData: () => ({ dispose() {} }) };
 }
 
 test("the settings page polls while downloading and stops once ready", async () => {
   timers.clear(); let reads = 0; const sequence = [downloading, { ...downloading, downloaded: 60 * MiB, percent: 60 }, { phase: "ready", percent: 100 }];
-  const api = host({ kind: "settings-page" }, { "xsec.browser.settings.get": () => ({ chromePath: "", component: sequence[Math.min(reads++, sequence.length - 1)] }) });
+  const api = host({ kind: "settings-page" }, { "host.config.get": () => ({ chromePath: "", component: sequence[Math.min(reads++, sequence.length - 1)] }) });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, { kind: "settings-page" }); await flush();
   const panel = byClass(mountRoot, "component"); const meta = byClass(mountRoot, "component-meta");
   assert.ok(visible(panel)); assert.equal(meta.textContent, "25% · 25.0 / 100.0 MiB · 来源：镜像"); assert.equal(timers.size, 1);
@@ -95,7 +95,7 @@ test("the settings page polls while downloading and stops once ready", async () 
 
 test("the settings page is unchanged when component is absent", async () => {
   timers.clear();
-  const api = host({ kind: "settings-page" }, { "xsec.browser.settings.get": { chromePath: "/usr/bin/google-chrome" } });
+  const api = host({ kind: "settings-page" }, { "host.config.get": { chromePath: "/usr/bin/google-chrome" } });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, { kind: "settings-page" }); await flush();
   assert.equal(byClass(mountRoot, "component").hidden, true); assert.equal(timers.size, 0); assert.equal(api.calls.length, 1);
   await frontend.dispose();
@@ -103,7 +103,7 @@ test("the settings page is unchanged when component is absent", async () => {
 
 test("the settings page shows a failure without polling or a retry button", async () => {
   timers.clear();
-  const api = host({ kind: "settings-page" }, { "xsec.browser.settings.get": { component: { phase: "failed", percent: -1, message: "校验失败" } } });
+  const api = host({ kind: "settings-page" }, { "host.config.get": { component: { phase: "failed", percent: -1, message: "校验失败" } } });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, { kind: "settings-page" }); await flush();
   assert.ok(visible(byClass(mountRoot, "component"))); assert.match(byClass(mountRoot, "component-message").textContent, /校验失败/);
   assert.equal(byClass(mountRoot, "component-retry").hidden, true); assert.equal(timers.size, 0);
@@ -114,7 +114,7 @@ const workspace = { kind: "workspace-tool", visible: true, workspace: { binding:
 
 test("the workspace polls component progress while no session is live", async () => {
   timers.clear();
-  const api = host(workspace, { "xsec.browser.sessions.list": [], "xsec.browser.settings.get": { component: downloading } });
+  const api = host(workspace, { "host.browser.session.list": [], "host.config.get": { component: downloading } });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, workspace); await flush();
   assert.ok(visible(byClass(mountRoot, "component"))); assert.equal(byClass(mountRoot, "component-meta").textContent, "25% · 25.0 / 100.0 MiB · 来源：镜像");
   assert.equal(byClass(mountRoot, "component-retry").hidden, true); assert.equal(timers.size, 1);
@@ -123,16 +123,16 @@ test("the workspace polls component progress while no session is live", async ()
 
 test("the workspace does not read settings when component is absent and a session is live", async () => {
   timers.clear();
-  const api = host(workspace, { "xsec.browser.sessions.list": [{ id: "browser-session-1", live: true }], "xsec.browser.pages.list": { pages: [], groups: [] }, "xsec.browser.settings.get": {} });
+  const api = host(workspace, { "host.browser.session.list": [{ id: "browser-session-1", live: true }], "host.browser.page.list": { pages: [], groups: [] }, "host.config.get": {} });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, workspace); await flush();
-  assert.equal(api.calls.includes("xsec.browser.settings.get"), false); assert.equal(byClass(mountRoot, "component").hidden, true);
+  assert.equal(api.calls.includes("host.config.get"), false); assert.equal(byClass(mountRoot, "component").hidden, true);
   await frontend.dispose();
 });
 
 test("failed shows the message and retry recreates the session", async () => {
   timers.clear(); let component = { phase: "failed", percent: -1, message: "下载失败：连接被重置" }; let created = 0;
   const api = host(workspace, {
-    "xsec.browser.sessions.list": [], "xsec.browser.settings.get": () => ({ component }),
+    "host.browser.session.list": [], "host.config.get": () => ({ component }),
     "xsec.browser.mcp.session-create": () => { created += 1; component = { ...downloading }; return { content: [{ type: "text", text: JSON.stringify({ error: { message: "浏览器组件（CloakBrowser Chromium）正在后台下载（已完成 25%，25/100 MiB）" } }) }] }; }
   });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, workspace); await flush();
@@ -144,7 +144,7 @@ test("failed shows the message and retry recreates the session", async () => {
 
 test("a failed retry keeps the panel and shows the retry error", async () => {
   timers.clear();
-  const api = host(workspace, { "xsec.browser.sessions.list": [], "xsec.browser.settings.get": { component: { phase: "failed", percent: -1, message: "下载失败" } }, "xsec.browser.mcp.session-create": () => { throw new Error("没有可用的 Host 绑定"); } });
+  const api = host(workspace, { "host.browser.session.list": [], "host.config.get": { component: { phase: "failed", percent: -1, message: "下载失败" } }, "xsec.browser.mcp.session-create": () => { throw new Error("没有可用的 Host 绑定"); } });
   const frontend = activate(api); const mountRoot = new FakeNode("div"); frontend.mount(mountRoot, workspace); await flush();
   byClass(mountRoot, "component-retry").onclick(); await flush();
   assert.match(byClass(mountRoot, "component-message").textContent, /下载失败[\s\S]*没有可用的 Host 绑定/);
