@@ -1,0 +1,9 @@
+{
+  "name": "xsec-plugin-browser-runtime",
+  "private": true,
+  "packageManager": "pnpm@10.34.5",
+  "dependencies": {
+    "cloakbrowser": "0.4.13",
+    "playwright-core": "1.62.0"
+  }
+}
