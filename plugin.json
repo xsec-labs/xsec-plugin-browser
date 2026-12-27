@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "com.xsec.workspace.browser",
-  "version": "3.2.3",
+  "version": "3.2.4",
   "description": "XSEC browser session MCP, runtime, and workspace tool",
   "author": {
     "name": "XSEC"
@@ -612,6 +612,16 @@
               "sub"
             ]
           },
+          "browser-storage-state-import": {
+            "mcpServer": "browser",
+            "mcpTool": "browser_storage_state_import",
+            "permission": "browser.control",
+            "roles": [
+              "parent",
+              "sub"
+            ],
+            "workspaceToolId": "browser"
+          },
           "browser-tabs": {
             "mcpServer": "browser",
             "mcpTool": "browser_tabs",
@@ -697,8 +707,8 @@
       "browserContract": {
         "id": "browser-contract-v3",
         "version": 3,
-        "sha256": "5d586b451ac61372647f94c7d0143caa3801040a115284c568867db3f2827dff",
-        "toolCount": 53
+        "sha256": "55d344e3a1a8b4bd68f6272c6b6ac72f002170c44c06baeab0fc06793a5c5159",
+        "toolCount": 54
       }
     }
   }

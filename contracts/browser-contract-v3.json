@@ -314,12 +314,10 @@
       },
       "required": [
         "browser_session_id",
-        "name",
-        "domain",
-        "path"
+        "name"
       ],
       "additionalProperties": false,
-      "description": "Get cookie in the task-owned browser; returns found and value (null when absent)."
+      "description": "Get a cookie in the task-owned browser by name (defaults to the current page's HTTP(S) URL when domain/path are omitted; fails with ambiguous_cookie if multiple cookies match)."
     },
     "browser_cookie_list": {
       "type": "object",
@@ -1782,7 +1780,7 @@
         "action"
       ],
       "additionalProperties": false,
-      "description": "Arm accept/dismiss for the next dialog on this page (10s default, 25s maximum); returns dialog_action_id."
+      "description": "Arm accept/dismiss for the next dialog on this page (10s default, 25s maximum); returns dialog_action_id. Unarmed dialogs are dismissed automatically without blocking the page."
     },
     "browser_hover": {
       "type": "object",
@@ -2260,6 +2258,14 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 5000
+        },
+        "include_body": {
+          "type": "boolean"
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
         }
       },
       "required": [
@@ -2267,7 +2273,7 @@
         "index"
       ],
       "additionalProperties": false,
-      "description": "Read an indexed request, response or both; missing indices fail."
+      "description": "Read an indexed request, response, or both (including captured request/response bodies by default; set include_body=false for headers only or max_body_bytes to cap payload size); missing indices fail."
     },
     "browser_network_requests": {
       "type": "object",
@@ -2619,7 +2625,7 @@
       },
       "required": [],
       "additionalProperties": false,
-      "description": "Create a managed Chrome session bound to the trusted Host assignment."
+      "description": "Create or reuse the single managed Chrome session bound to the trusted Host assignment (page groups isolate tabs within the same shared cookie/storage context)."
     },
     "browser_session_get": {
       "type": "object",
@@ -2911,7 +2917,165 @@
         "browser_session_id"
       ],
       "additionalProperties": false,
-      "description": "Read cookie and local storage state for this managed browser context."
+      "description": "Read cookies and origin localStorage state for this managed browser context (compatible with browser_storage_state_import)."
+    },
+    "browser_storage_state_import": {
+      "type": "object",
+      "properties": {
+        "browser_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cookies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "domain": {
+                "type": "string",
+                "minLength": 1
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expires": {
+                "type": "number"
+              },
+              "httpOnly": {
+                "type": "boolean"
+              },
+              "secure": {
+                "type": "boolean"
+              },
+              "sameSite": {
+                "type": "string",
+                "enum": [
+                  "Strict",
+                  "Lax",
+                  "None"
+                ]
+              },
+              "partitionKey": {
+                "type": "string",
+                "minLength": 1
+              },
+              "hasCrossSiteAncestor": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "additionalProperties": false,
+            "oneOf": [
+              {
+                "required": [
+                  "url"
+                ]
+              },
+              {
+                "required": [
+                  "domain",
+                  "path"
+                ]
+              }
+            ]
+          }
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "origin": {
+                "type": "string",
+                "minLength": 1
+              },
+              "localStorage": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "sessionStorage": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "origin"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "clear_existing": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "browser_session_id"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "cookies"
+          ]
+        },
+        {
+          "required": [
+            "origins"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "description": "Import cookies and origin localStorage/sessionStorage into the task-owned browser context (accepts the shape returned by browser_storage_state; sessionStorage applies only to the current page's origin)."
     },
     "browser_tabs": {
       "type": "object",
@@ -3033,7 +3197,7 @@
         "browser_session_id"
       ],
       "additionalProperties": false,
-      "description": "Capture PNG metadata; optionally include data or save managed evidence."
+      "description": "Capture PNG screenshot metadata; pass save_as_evidence=true (optional evidence_filename, finding_id) to persist directly to managed evidence and return evidence_id in one call, or include_data=true for inline base64."
     },
     "browser_type": {
       "type": "object",

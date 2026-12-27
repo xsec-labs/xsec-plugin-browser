@@ -1,20 +1,42 @@
 import { createHash } from 'node:crypto';
 import { locator as strictLocator, verifyValue, verifyList } from './browser_actions.mjs';
-import { storageV2 } from './browser_storage.mjs';
+import { storageV2, importStorageState } from './browser_storage.mjs';
+import { encodeCapturedBody } from './browser_network.mjs';
 const MAX_PDF_BYTES = 16 * 1024 * 1024;
 export async function browser_network_request({ args, env, method }) {
-    const { network, waitForHeaders } = env;
-    const entry = network.find(entry => entry.index === args.index);
+    const { networkCapture } = env;
+    const entry = networkCapture.entries.find(item => item.index === args.index);
     if (!entry)
         throw new Error("not_found: network request");
-    const headerTimeoutMs = Math.min(5000, Math.max(0, Number(args.header_timeout_ms ?? 1500)));
-    await waitForHeaders([entry], headerTimeoutMs);
+    const timeoutMs = networkCapture.clampTimeout(args.header_timeout_ms);
+    const includeBody = args.include_body ?? true;
+    const maxBodyBytes = networkCapture.clampMaxBodyBytes(args.max_body_bytes);
+    await networkCapture.waitForHeaders([entry], timeoutMs);
+    if (includeBody)
+        await networkCapture.waitForBodies([entry], timeoutMs);
     const part = args.part ?? "all";
-    return {
-        index: args.index, url: entry.url, headers_pending: entry.pendingHeaderTasks > 0,
-        ...(part !== "response" ? { request: { method: entry.method, resource_type: entry.resourceType, headers: entry.requestHeaders } } : {}),
-        ...(part !== "request" ? { response: { status: entry.status, headers: entry.responseHeaders } } : {}),
+    const result = {
+        index: args.index,
+        url: entry.url,
+        headers_pending: entry.pendingHeaderTasks > 0,
+        ...(includeBody ? { body_pending: entry.pendingBodyTasks > 0 } : {}),
     };
+    if (part !== "response") {
+        result.request = {
+            method: entry.method,
+            resource_type: entry.resourceType,
+            headers: entry.requestHeaders,
+            ...(includeBody ? encodeCapturedBody(entry.requestBody, entry.requestBodyUnavailable, entry.requestHeaders, maxBodyBytes) : {}),
+        };
+    }
+    if (part !== "request") {
+        result.response = {
+            status: entry.status,
+            headers: entry.responseHeaders,
+            ...(includeBody ? encodeCapturedBody(entry.responseBody, entry.responseBodyUnavailable, entry.responseHeaders, maxBodyBytes) : {}),
+        };
+    }
+    return result;
 }
 export async function browser_tabs({ args, env, method }) {
     const { context, activeGroupId, groupCurrent, actionTimeout, stablePageId, bypassServiceWorkerForPage, rememberCurrentForActiveGroup, wire, pageByStableId, enableProxyAuthForPage } = env;
@@ -75,6 +97,12 @@ export async function browser_sessionstorage_list({ args, env, method }) {
 export async function browser_storage_state({ args, env, method }) {
     const { context } = env;
     return await context.storageState();
+}
+export async function browser_storage_state_import({ args, env, method }) {
+    const { context, page } = env;
+    const result = await importStorageState(context, page(), args);
+    env.pages = context.pages();
+    return result;
 }
 export async function browser_mouse_click_xy({ args, env, method }) {
     const { page } = env;

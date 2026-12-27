@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { encodeCapturedBody, createNetworkCapture } from "../sidecar/internal/browser/bridge/browser_network.mjs";
+
+test("encodeCapturedBody returns utf-8 for text and JSON payloads with truncation", () => {
+  const payload = Buffer.from('{"status":"ok","note":"中文测试"}', "utf8");
+  const full = encodeCapturedBody(
+    { buffer: payload, sizeBytes: payload.length, truncated: false },
+    null,
+    { "content-type": "application/json; charset=utf-8" },
+    262_144,
+  );
+  assert.equal(full.body_encoding, "utf-8");
+  assert.equal(full.body, '{"status":"ok","note":"中文测试"}');
+  assert.equal(full.body_size_bytes, payload.length);
+  assert.equal(full.body_truncated, false);
+
+  // Cutting mid-multibyte UTF-8 sequence trims cleanly to valid UTF-8 and marks truncated.
+  const cutBytes = Buffer.byteLength('{"status":"ok","note":"', "utf8") + 2;
+  const cut = encodeCapturedBody(
+    { buffer: payload, sizeBytes: payload.length, truncated: false },
+    null,
+    { "content-type": "application/json" },
+    cutBytes,
+  );
+  assert.equal(cut.body_encoding, "utf-8");
+  assert.equal(cut.body, '{"status":"ok","note":"');
+  assert.equal(cut.body_size_bytes, payload.length);
+  assert.equal(cut.body_truncated, true);
+});
+
+test("encodeCapturedBody returns base64 for binary payloads and explicit reason when unavailable", () => {
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+  const bin = encodeCapturedBody(
+    { buffer: pngHeader, sizeBytes: pngHeader.length, truncated: false },
+    null,
+    { "content-type": "image/png" },
+    262_144,
+  );
+  assert.equal(bin.body_encoding, "base64");
+  assert.equal(bin.body, pngHeader.toString("base64"));
+  assert.equal(bin.body_size_bytes, pngHeader.length);
+  assert.equal(bin.body_truncated, false);
+
+  const unavailable = encodeCapturedBody(null, "Response body is unavailable for redirect responses", {}, 262_144);
+  assert.equal(unavailable.body, null);
+  assert.equal(unavailable.body_encoding, null);
+  assert.equal(unavailable.body_unavailable_reason, "Response body is unavailable for redirect responses");
+
+  const empty = encodeCapturedBody(null, null, {}, 262_144);
+  assert.equal(empty.body, null);
+  assert.equal(empty.body_size_bytes, 0);
+  assert.equal(empty.body_unavailable_reason, undefined);
+});
+
+test("createNetworkCapture evicts oldest bodies when total body buffer exceeds budget", async () => {
+  const capture = createNetworkCapture(100);
+  const listeners = new Map();
+  const page = {
+    on(event, handler) {
+      listeners.set(event, handler);
+    },
+  };
+  capture.wirePage(page);
+
+  const big = Buffer.alloc(1_048_576, 0x41);
+  for (let i = 0; i < 18; i += 1) {
+    const req = {
+      url: () => `https://example.test/${i}`,
+      method: () => "POST",
+      resourceType: () => "fetch",
+      headers: () => ({ "content-type": "text/plain" }),
+      postDataBuffer: () => big,
+      allHeaders: async () => ({ "content-type": "text/plain" }),
+    };
+    listeners.get("request")(req);
+  }
+  await capture.waitForHeaders(capture.entries, 1000);
+  assert.equal(capture.entries[0].requestBody, null);
+  assert.equal(capture.entries[0].requestBodyUnavailable, "evicted_by_buffer_limit");
+  assert.ok(capture.entries.at(-1).requestBody !== null);
+});

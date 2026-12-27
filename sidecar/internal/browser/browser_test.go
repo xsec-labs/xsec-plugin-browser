@@ -165,8 +165,12 @@ func TestProjectedSchemasHaveNoUnions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCPSchemas: %v", err)
 	}
-	if len(schemas) != 53 {
-		t.Fatalf("projected %d tools; want 53", len(schemas))
+	rawSchemas, err := Schemas()
+	if err != nil {
+		t.Fatalf("Schemas: %v", err)
+	}
+	if len(schemas) != len(rawSchemas) {
+		t.Fatalf("projected %d tools; want %d", len(schemas), len(rawSchemas))
 	}
 	var walk func(value any, where string)
 	walk = func(value any, where string) {
@@ -615,8 +619,12 @@ func TestServerPublishesExactlyTheContractTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	if len(tools.Tools) != 53 {
-		t.Fatalf("published %d tools; want 53", len(tools.Tools))
+	contractSchemas, err := Schemas()
+	if err != nil {
+		t.Fatalf("Schemas: %v", err)
+	}
+	if len(tools.Tools) != len(contractSchemas) {
+		t.Fatalf("published %d tools; want %d", len(tools.Tools), len(contractSchemas))
 	}
 	for _, tool := range tools.Tools {
 		if strings.HasPrefix(tool.Name, "xsec_browser_") {
