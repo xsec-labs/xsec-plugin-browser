@@ -5,6 +5,7 @@ const MAX_TOTAL_BODY_BUFFER_BYTES = 16 * 1024 * 1024;
 const DEFAULT_HEADER_TIMEOUT_MS = 1_500;
 const MAX_HEADER_TIMEOUT_MS = 5_000;
 const MAX_UTF8_CHAR_BYTES = 4;
+const INTERNAL_STORAGE_IMPORT_PATH = "/__xsec_storage_state_import";
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function clampTimeout(rawValue) {
@@ -99,6 +100,7 @@ export function createNetworkCapture(maxEntries) {
   let totalBodyBytes = 0;
 
   function releaseEntryBodies(entry) {
+    entry.dropped = true;
     for (const field of ["requestBody", "responseBody"]) {
       if (!entry[field]) continue;
       totalBodyBytes -= entry[field].buffer.length;
@@ -121,8 +123,10 @@ export function createNetworkCapture(maxEntries) {
   }
 
   function cacheBody(entry, field, buffer) {
+    if (entry.dropped) return;
     const truncated = buffer.length > MAX_STORED_BODY_BYTES;
-    const stored = truncated ? buffer.subarray(0, MAX_STORED_BODY_BYTES) : buffer;
+    // Copy the bounded slice so a large upstream response cannot pin its full backing ArrayBuffer in memory.
+    const stored = truncated ? Buffer.from(buffer.subarray(0, MAX_STORED_BODY_BYTES)) : buffer;
     if (entry[field]) totalBodyBytes -= entry[field].buffer.length;
     entry[field] = { buffer: stored, sizeBytes: buffer.length, truncated };
     entry[`${field}Unavailable`] = null;
@@ -173,10 +177,19 @@ export function createNetworkCapture(maxEntries) {
     }
   }
 
+  function isInternalImportProbe(url) {
+    try {
+      return new URL(url).pathname === INTERNAL_STORAGE_IMPORT_PATH;
+    } catch {
+      return false;
+    }
+  }
+
   function wirePage(page) {
     if (page.__xsecNetworkWired) return;
     page.__xsecNetworkWired = true;
     page.on("request", (request) => {
+      if (isInternalImportProbe(request.url())) return;
       const entry = {
         index: nextIndex++,
         url: request.url(),
@@ -191,6 +204,7 @@ export function createNetworkCapture(maxEntries) {
         requestBodyUnavailable: null,
         responseBody: null,
         responseBodyUnavailable: null,
+        dropped: false,
       };
       Object.defineProperty(entry, "headerTasks", { value: [], enumerable: false });
       Object.defineProperty(entry, "bodyTasks", { value: [], enumerable: false });
@@ -206,7 +220,7 @@ export function createNetworkCapture(maxEntries) {
     });
     page.on("response", (response) => {
       const item = requestEntries.get(response.request());
-      if (!item) return;
+      if (!item || item.dropped) return;
       item.status = response.status();
       trackTask(item, "pendingHeaderTasks", "headerTasks",
         captureHeaders(item, "responseHeaders", response.allHeaders()));

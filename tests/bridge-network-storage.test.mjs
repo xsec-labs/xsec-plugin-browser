@@ -93,3 +93,74 @@ test("createNetworkCapture evicts oldest bodies when total body buffer exceeds b
   assert.equal(capture.entries[0].requestBodyUnavailable, "evicted_by_buffer_limit");
   assert.ok(capture.entries.at(-1).requestBody !== null);
 });
+
+test("createNetworkCapture ignores late responses for dropped entries and detaches oversized buffers", async () => {
+  const capture = createNetworkCapture(2);
+  const listeners = new Map();
+  const page = { on(event, handler) { listeners.set(event, handler); } };
+  capture.wirePage(page);
+
+  // Synthetic storage import probe requests must not pollute captured traffic.
+  listeners.get("request")({
+    url: () => "https://example.test/__xsec_storage_state_import",
+    method: () => "GET",
+    resourceType: () => "document",
+    headers: () => ({}),
+    postDataBuffer: () => null,
+    allHeaders: async () => ({}),
+  });
+  assert.equal(capture.entries.length, 0);
+
+  // Fire 20 requests so the first 18 are dropped from entries, then deliver 1 MiB responses to 17 dropped requests.
+  const droppedReqs = [];
+  for (let i = 0; i < 20; i += 1) {
+    const req = {
+      url: () => `https://example.test/req-${i}`,
+      method: () => "GET",
+      resourceType: () => "fetch",
+      headers: () => ({}),
+      postDataBuffer: () => null,
+      allHeaders: async () => ({}),
+    };
+    droppedReqs.push(req);
+    listeners.get("request")(req);
+  }
+  const oneMiB = Buffer.alloc(1_048_576, 0x42);
+  for (let i = 0; i < 17; i += 1) {
+    listeners.get("response")({
+      request: () => droppedReqs[i],
+      status: () => 200,
+      allHeaders: async () => ({ "content-type": "text/plain" }),
+      body: async () => oneMiB,
+    });
+  }
+  // Now fire 2 live requests (one with a 4 MiB body) and verify live entries are NOT falsely evicted and slice does not pin 4 MiB.
+  const fourMiB = Buffer.alloc(4 * 1_048_576, 0x43);
+  const liveSmall = {
+    url: () => "https://example.test/live-small",
+    method: () => "POST",
+    resourceType: () => "fetch",
+    headers: () => ({ "content-type": "text/plain" }),
+    postDataBuffer: () => Buffer.from("hello", "utf8"),
+    allHeaders: async () => ({ "content-type": "text/plain" }),
+  };
+  const liveBig = {
+    url: () => "https://example.test/live-big",
+    method: () => "POST",
+    resourceType: () => "fetch",
+    headers: () => ({ "content-type": "text/plain" }),
+    postDataBuffer: () => fourMiB,
+    allHeaders: async () => ({ "content-type": "text/plain" }),
+  };
+  listeners.get("request")(liveSmall);
+  listeners.get("request")(liveBig);
+  await capture.waitForHeaders(capture.entries, 1000);
+
+  assert.equal(capture.entries.length, 2);
+  assert.equal(capture.entries[0].requestBodyUnavailable, null);
+  assert.equal(capture.entries[0].requestBody.buffer.toString("utf8"), "hello");
+  assert.equal(capture.entries[1].requestBody.truncated, true);
+  assert.equal(capture.entries[1].requestBody.sizeBytes, fourMiB.length);
+  assert.equal(capture.entries[1].requestBody.buffer.length, 1_048_576);
+  assert.equal(capture.entries[1].requestBody.buffer.buffer.byteLength, 1_048_576);
+});

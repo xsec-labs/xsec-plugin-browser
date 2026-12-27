@@ -250,15 +250,22 @@ func verifyCrossOriginStorage(t *testing.T, bridge *Bridge, baseURL, otherURL st
 	if err != nil || crossLS.(map[string]any)["value"] != "origin-ok" {
 		t.Fatalf("cross-origin localStorage not restored: %v %+v", err, crossLS)
 	}
-	if _, err := bridge.Call("browser_storage_state_import", map[string]any{
-		"origins": []any{
-			map[string]any{
-				"origin":         baseURL,
-				"sessionStorage": []any{map[string]any{"name": "k", "value": "v"}},
-			},
-		},
-	}); err == nil || !strings.Contains(err.Error(), "sessionStorage import requires") {
-		t.Fatalf("expected fail-fast for cross-origin sessionStorage, got %v", err)
+	rawReqs, err := bridge.Call("browser_network_requests", map[string]any{"include_headers": false})
+	if err != nil {
+		t.Fatalf("browser_network_requests after cross-origin import: %v", err)
+	}
+	for _, item := range rawReqs.([]any) {
+		if urlStr, _ := item.(map[string]any)["url"].(string); strings.Contains(urlStr, "__xsec_storage_state_import") {
+			t.Fatalf("internal storage import probe polluted network requests: %s", urlStr)
+		}
+	}
+	for _, items := range [][]any{{map[string]any{"name": "k", "value": "v"}}, {}} {
+		if _, err := bridge.Call("browser_storage_state_import", map[string]any{
+			"clear_existing": true,
+			"origins":        []any{map[string]any{"origin": baseURL, "sessionStorage": items}},
+		}); err == nil || !strings.Contains(err.Error(), "sessionStorage import requires") {
+			t.Fatalf("expected fail-fast for cross-origin sessionStorage=%v, got %v", items, err)
+		}
 	}
 }
 

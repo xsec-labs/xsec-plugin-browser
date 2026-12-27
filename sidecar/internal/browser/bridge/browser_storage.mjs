@@ -107,7 +107,7 @@ function validateImportOrigins(origins, currentOrigin) {
     if (canonical !== entry.origin) {
       throw new Error(`storage_state_import origin must be a bare origin without path or query: ${entry.origin}`);
     }
-    if (Array.isArray(entry.sessionStorage) && entry.sessionStorage.length > 0 && currentOrigin !== entry.origin) {
+    if (entry.sessionStorage !== undefined && currentOrigin !== entry.origin) {
       throw new Error(`sessionStorage import requires the current page to be on ${entry.origin}`);
     }
   }
