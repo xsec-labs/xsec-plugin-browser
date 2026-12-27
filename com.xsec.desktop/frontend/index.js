@@ -27,6 +27,8 @@ function sessionLabel(session) { return `${session.live ? "" : "已结束 · "}$
 const EMPTY_STATES = { loading: ["spin", "", "正在读取浏览器会话…"], connecting: ["spin", "", "正在连接浏览器…"], none: ["globe", "还没有浏览器会话", "Agent 打开浏览器后，页面会显示在这里。"], ended: ["panelTop", "浏览器会话已结束", "可以在右上角切换到其他会话。"], nopage: ["panelTop", "", "浏览器中没有页面"], unavailable: ["panelTop", "", "画面暂不可用"] };
 function emptyNodes(kind) { const [symbol, title, text] = EMPTY_STATES[kind]; return [symbol === "spin" ? element("div", "spin") : lucideIcon(symbol), ...(title ? [element("strong", "", title)] : []), element("span", "", text)]; }
 function workspaceKey(context) { const binding = context?.workspace?.binding || {}; return [binding.projectId, binding.assignmentId || binding.runId, binding.sessionId].map((value) => value || "").join(":"); }
+// 快照由宿主保存；带 "@" 的地址草稿可能含账号或口令，不交出去。
+const snapshotDraft = (value) => (value.includes("@") ? "" : value);
 const COMPONENT_POLL_MS = 1000, MIB = 1024 * 1024, COMPONENT_RETRY_HINT = "请在浏览器会话工作区点击「重试」，或让 Agent 重新创建浏览器会话以再次触发下载。";
 const COMPONENT_PHASES = { idle: "空闲", checking: "正在检查受管缓存与下载源", downloading: "正在下载", verifying: "正在校验文件完整性", extracting: "正在解压", activating: "正在激活", ready: "已就绪", failed: "准备失败" };
 const COMPONENT_SOURCES = { mirror: "镜像", official: "官方", upstream: "上游", cache: "本地缓存" };
@@ -107,8 +109,8 @@ async function browserNavigateBack(host, params) { return browserMcpResult(await
 async function browserEvaluate(host, params) { return browserMcpResult(await host.request("xsec.browser.mcp.evaluate", params)); }
 function browserRpc(host) { return { sessionsList: () => host.request("host.browser.session.list", {}), pagesList: (browserSessionId) => host.request("host.browser.page.list", { browserSessionId }), createPage: async (browserSessionId) => { const result = await browserTabs(host, { browser_session_id: browserSessionId, action: "new" }); return { page_id: result.current_page_id }; }, selectPage: (browserSessionId, pageId) => browserTabs(host, { browser_session_id: browserSessionId, action: "select", page_id: pageId }), navigatePage: (browserSessionId, pageId, url) => browserNavigate(host, { browser_session_id: browserSessionId, page_id: pageId, url }), pageAction: (browserSessionId, pageId, action) => action === "back" ? browserNavigateBack(host, { browser_session_id: browserSessionId, page_id: pageId }) : action === "forward" ? browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { history.forward(); return true; }" }) : action === "reload" ? browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { location.reload(); return true; }" }) : browserEvaluate(host, { browser_session_id: browserSessionId, page_id: pageId, function: "() => { window.stop(); return true; }" }), closePage: (browserSessionId, pageId) => browserTabs(host, { browser_session_id: browserSessionId, action: "close", page_id: pageId }), openSurface: (browserSessionId, pageId) => host.request("host.browser.surface.attach", { browserSessionId, ...(pageId ? { pageId } : {}), width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT }), readySurface: (surfaceId) => host.request("host.browser.surface.input", { surfaceId, event: { type: "ready" } }), sendSurfaceInput: (surfaceId, input) => host.request("host.browser.surface.input", { surfaceId, event: input }), closeSurface: (surfaceId) => host.request("host.browser.surface.detach", { surfaceId }), acknowledgeSurface: (surfaceId) => host.request("host.browser.surface.input", { surfaceId, event: { type: "acknowledge" } }), setPresentationFocus: (focus) => host.request("host.browser.surface.input", { surfaceId: "presentation", event: { type: "presentation.focus", focus } }), createSession: () => browserSessionCreate(host, { viewport_width: VIEWPORT_WIDTH, viewport_height: VIEWPORT_HEIGHT }), readSettings: () => host.request("host.config.get", { key: "settings" }), writeSettings: (chromePath) => host.request("host.config.set", { key: "settings", value: { chromePath } }), readRuntime: () => host.request("host.browser.runtime.status", {}), runtimeDiagnostics: (browserSessionId) => host.request("host.browser.session.get", { browserSessionId }), onData: (stream, callback) => host.onData(stream, callback) }; }
 class BrowserController {
-  constructor(rpc, context) {
-    this.rpc = rpc; this.context = context || {}; this.key = workspaceKey(this.context);
+  constructor(rpc, context, host) {
+    this.rpc = rpc; this.host = host; this.addressDraft = ""; this.draftToResume = null; this.savedViewState = null; this.settingsDraft = null; this.savedChromePath = ""; this.context = context || {}; this.key = workspaceKey(this.context);
     this.state = { sessions: [], sessionId: null, userSelected: false, pages: [], groups: [], pageId: null, pageUrl: null, follow: true, focus: false, address: "", pollError: "", actionError: "", surfaceError: "", busy: "", loading: true, pending: null, observed: null, surfaceState: "", menuOpen: false, detailOpen: false, component: null, componentError: "", componentBusy: false };
     this.timer = 0; this.revision = 0; this.refreshing = false; this.refreshQueued = false; this.refreshChain = Promise.resolve(); this.refreshLoopPromise = Promise.resolve(); this.disposed = false; this.surface = undefined; this.subscription = undefined; this.surfaceGeneration = 0; this.surfaceErrorKey = ""; this.noticeKey = ""; this.noticeDetail = ""; this.emptyKind = ""; this.loading = false; this.stopRequestedAt = 0;
     this.moveTimer = 0; this.pendingMove = undefined; this.inputTail = Promise.resolve(); this.surfaceCloseTail = Promise.resolve(); this.surfaceClosePromises = new Map(); this.orphanedSurfaces = new Map(); this.closingPages = new Set(); this.surfaceTransitionTail = Promise.resolve(); this.surfaceTeardownPromise = undefined; this.closingSurfaceId = ""; this.addressEditPageId = null; this.presentationTails = new Map(); this.sessionControlsKey = ""; this.tabControlsKey = ""; this.canvasContext = undefined; this.composing = false; this.compositionSurfaceId = ""; this.compositionCancelled = false; this.ignoredText = undefined; this.pressedKeys = new Map(); this.mouseButtons = 0; this.mouseSurfaceId = ""; this.lastPoint = { x: 0, y: 0 }; this.frameViewport = undefined; this.frameSurfaceId = ""; this.nextFrameAckAt = 0; this.focusTail = Promise.resolve(); this.focusTarget = false; this.focusRevision = 0; this.visibilityRevision = 0; this.settingsReady = false; this.settingsRevision = 0; this.componentTimer = 0;
@@ -118,6 +120,7 @@ class BrowserController {
   }
   mount(root, context) {
     this.root = root; this.context = context || this.context;
+    this.restoreViewState();
     if (this.settingsPage()) { this.buildSettings(); return; }
     this.buildWorkspace(); console.debug("browser.workspace.mounted", { workspace: this.key }); void this.refresh();
   }
@@ -132,6 +135,29 @@ class BrowserController {
     this.disposed = true; this.invalidateRefresh(); this.clearTimer(); this.clearComponentTimer(); this.releaseMouseButtons(); this.clearPendingMove(); window.removeEventListener("keydown", this.onEscape); window.removeEventListener("pointerdown", this.onPointerDown, true); window.removeEventListener("blur", this.onWindowBlur); document.removeEventListener("visibilitychange", this.onVisibilityChange); try { if (!this.settingsPage()) await this.teardownWorkspace(); } finally { this.root?.replaceChildren(); } console.debug("browser.frontend.disposed");
   }
   settingsPage() { return this.context.kind === "settings-page"; }
+  // 宿主回收空闲的 WebView 前保存、重建后交还的页内状态（xSecDesktop#1339）。
+  viewState() {
+    if (this.settingsPage()) return this.settingsDraft === null ? undefined : { chromePath: this.settingsDraft };
+    const { sessionId, userSelected, pageId, follow } = this.state;
+    return { workspaceKey: this.key, sessionId, userSelected, pageId, follow, addressDraft: this.draftToResume?.text ?? this.addressDraft };
+  }
+  saveViewState() {
+    if (this.disposed) return; const value = this.viewState(); const serialized = JSON.stringify(value);
+    if (serialized === this.savedViewState) return; this.savedViewState = serialized;
+    this.host.setState?.(value, { dirty: Boolean(this.settingsPage() ? value : value.addressDraft) });
+  }
+  restoreViewState() {
+    const saved = this.host.getState?.(); if (!saved) return;
+    if (this.settingsPage()) { this.settingsDraft = saved.chromePath ?? null; return; }
+    if (saved.workspaceKey !== this.key) return;
+    const { sessionId, userSelected, pageId, follow, addressDraft } = saved; Object.assign(this.state, { sessionId, userSelected, pageId, follow });
+    if (addressDraft) this.draftToResume = { pageId, text: addressDraft };
+  }
+  // 回收时焦点还在地址栏：页面读回来后把草稿放回地址栏并聚焦，失焦时照常还原成页面地址。
+  resumeAddressEdit() {
+    const { pageId, text } = this.draftToResume; this.draftToResume = null; if (this.state.pageId !== pageId) return;
+    const input = this.controls.address; input.focus({ preventScroll: true }); this.addressEditPageId = pageId; input.value = this.state.address = this.addressDraft = text;
+  }
   async showRuntimeDiagnostics() {
     const session = this.session(); if (!session) return;
     const { diag, runtimeStatus: output } = this.controls; diag.hidden = false; output.textContent = "正在读取运行时诊断…"; this.render();
@@ -166,7 +192,7 @@ class BrowserController {
   clearSurfaceError() { this.surfaceErrorKey = ""; this.state.surfaceError = ""; if (["error", "closed"].includes(this.state.surfaceState)) this.state.surfaceState = ""; }
   async teardownWorkspace(visibilityRevision) { try { await this.setFocus(false); } finally { if (visibilityRevision === undefined || visibilityRevision === this.visibilityRevision && !this.visible()) await this.closeSurface(); } }
   async resetPages() {
-    this.clearSurfaceError(); this.closingPages.clear(); Object.assign(this.state, { pages: [], groups: [], pageId: null, pageUrl: null, pending: null, observed: null, address: "" }); await this.closeSurface();
+    this.clearSurfaceError(); this.closingPages.clear(); this.addressDraft = ""; Object.assign(this.state, { pages: [], groups: [], pageId: null, pageUrl: null, pending: null, observed: null, address: "" }); await this.closeSurface();
   }
   async handleVisibilityChange() {
     const visibilityRevision = ++this.visibilityRevision;
@@ -206,7 +232,7 @@ class BrowserController {
   updateAddress(force = false) {
     const page = this.page(); const url = page?.url || null; if (url === this.state.pageUrl && !force && this.addressEditPageId === this.state.pageId) return;
     this.state.pageUrl = url; const editing = document.activeElement === this.controls?.address; const editingCurrentPage = editing && this.addressEditPageId === this.state.pageId;
-    if (!editingCurrentPage) { this.state.address = url && url !== "about:blank" ? url : ""; if (editing) { this.controls.address.value = this.state.address; this.addressEditPageId = this.state.pageId; } }
+    if (!editingCurrentPage) { this.addressDraft = ""; this.state.address = url && url !== "about:blank" ? url : ""; if (editing) { this.controls.address.value = this.state.address; this.addressEditPageId = this.state.pageId; } }
   }
   async refreshComponent(revision, force) {
     if (!force && !componentActive(this.state.component)) return;
@@ -244,7 +270,7 @@ class BrowserController {
   async navigate() {
     const session = this.session(); const page = this.page(); if (!session?.live || !page) return;
     if (this.addressEditPageId && this.addressEditPageId !== page.id) { this.addressEditPageId = null; this.updateAddress(true); return; }
-    const address = this.state.address; await this.action("navigate", () => this.rpc.navigatePage(session.id, page.id, normalizeUrl(address)));
+    const address = this.state.address; this.addressDraft = ""; await this.action("navigate", () => this.rpc.navigatePage(session.id, page.id, normalizeUrl(address)));
   }
   async pageAction(action) {
     const session = this.session(); const page = this.page(); if (!session?.live || !page) return;
@@ -352,6 +378,7 @@ class BrowserController {
     this.renderNotice(); c.notices.hidden = c.notice.hidden && c.diag.hidden; c.component.show(state.component, { busy: state.componentBusy, error: state.componentError });
     c.newTab.disabled = !live || Boolean(state.busy); const newTabLabel = !live ? "浏览器会话未运行，无法新建标签页" : state.busy ? "浏览器正在处理操作" : "新建浏览器标签页"; c.newTab.setAttribute("aria-label", newTabLabel); c.newTab.title = newTabLabel;
     c.actions.forEach((button) => { button.disabled = !live || !page || Boolean(state.busy); }); c.reload.disabled = !live || !page || (Boolean(state.busy) && !this.loading);
+    if (this.draftToResume && page && !c.nav.hidden) this.resumeAddressEdit(); this.saveViewState();
   }
   renderNotice() {
     const c = this.controls; const state = this.state;
@@ -372,7 +399,7 @@ class BrowserController {
   }
   async loadSettings() {
     const revision = ++this.settingsRevision; this.clearComponentTimer(); this.state.component = null; this.controls.component.show(null); this.settingsReady = false; this.controls.settingsInput.disabled = true; this.controls.settingsSave.disabled = true; this.controls.settingsRetry.hidden = true; this.settingsMessage("正在读取浏览器路径…", false);
-    try { const result = await this.rpc.readSettings(); if (revision !== this.settingsRevision) return; this.controls.settingsInput.value = result.chromePath || ""; this.settingsReady = true; this.controls.settingsInput.disabled = false; this.controls.settingsSave.disabled = false; this.settingsMessage("", false); this.showSettingsComponent(result?.component, revision); console.info("browser.settings.read.completed"); }
+    try { const result = await this.rpc.readSettings(); if (revision !== this.settingsRevision) return; this.savedChromePath = result.chromePath || ""; this.controls.settingsInput.value = this.settingsDraft ?? this.savedChromePath; this.settingsReady = true; this.controls.settingsInput.disabled = false; this.controls.settingsSave.disabled = false; this.settingsMessage("", false); this.showSettingsComponent(result?.component, revision); console.info("browser.settings.read.completed"); }
     catch (error) { if (revision !== this.settingsRevision) return; this.settingsMessage(`读取浏览器路径失败：${errorText(error)}`, true); this.controls.settingsRetry.hidden = false; console.error("browser.settings.read.failed", { message: errorText(error) }); }
   }
   showSettingsComponent(raw, revision) {
@@ -391,7 +418,7 @@ class BrowserController {
     try { chromePath = validateChromePath(this.controls.settingsInput.value); }
     catch (error) { this.settingsMessage(errorText(error), true); return; }
     const revision = this.settingsRevision; const button = this.controls.settingsSave; button.disabled = true; this.controls.settingsInput.disabled = true; this.settingsMessage("正在保存…", false); console.info("browser.settings.save.started");
-    try { const result = await this.rpc.writeSettings(chromePath); if (revision !== this.settingsRevision) return; this.controls.settingsInput.value = result.chromePath || ""; this.settingsMessage("浏览器路径已保存；新建浏览器会话时生效", false); console.info("browser.settings.save.completed"); }
+    try { const result = await this.rpc.writeSettings(chromePath); if (revision !== this.settingsRevision) return; this.savedChromePath = this.controls.settingsInput.value = result.chromePath || ""; this.settingsDraft = null; this.saveViewState(); this.settingsMessage("浏览器路径已保存；新建浏览器会话时生效", false); console.info("browser.settings.save.completed"); }
     catch (error) { if (revision !== this.settingsRevision) return; this.settingsMessage(`保存浏览器路径失败：${errorText(error)}`, true); console.error("browser.settings.save.failed", { message: errorText(error) }); } finally { if (revision === this.settingsRevision) { this.controls.settingsInput.disabled = false; button.disabled = false; } }
   }
 }
@@ -412,7 +439,7 @@ function workspaceControls(controller) {
   const chip = element("div", "chip"); const dot = element("i", "dot"); const chipText = element("span", "chip-text"); const select = element("select"); select.setAttribute("aria-label", "浏览器会话"); select.onchange = () => void controller.chooseSession(select.value).catch((error) => controller.fail(error, "session-select")); chip.append(dot, chipText, lucideIcon("chevronDown"), select);
   const more = icon("ellipsis", "更多", () => controller.toggleMenu()); more.setAttribute("aria-haspopup", "menu"); more.setAttribute("aria-expanded", "false"); tabbar.append(tabs, newTab, element("span", "spacer"), chip, more);
   const nav = element("div", "nav"); const back = icon("arrowLeft", "浏览器后退", () => void controller.pageAction("back")); const forward = icon("arrowRight", "浏览器前进", () => void controller.pageAction("forward")); const reload = icon("rotateCw", "刷新页面", () => void (controller.loading ? controller.stopLoading() : controller.pageAction("reload")));
-  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; if (controller.state.actionError) { controller.state.actionError = ""; controller.render(); } }; address.onblur = () => { controller.addressEditPageId = null; controller.updateAddress(true); address.value = controller.state.address; }; address.onkeydown = (event) => { if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
+  const address = element("input"); address.placeholder = "输入授权范围内的 HTTP/HTTPS 地址"; address.setAttribute("aria-label", "浏览器地址"); address.onfocus = () => { controller.addressEditPageId = controller.state.pageId; }; address.oninput = () => { controller.state.address = address.value; controller.addressDraft = snapshotDraft(address.value); controller.saveViewState(); if (controller.state.actionError) { controller.state.actionError = ""; controller.render(); } }; address.onblur = () => { controller.addressEditPageId = null; controller.updateAddress(true); address.value = controller.state.address; controller.saveViewState(); }; address.onkeydown = (event) => { if (event.key === "Enter" && !controller.state.busy) void controller.navigate(); };
   const follow = element("button", "follow"); follow.type = "button"; follow.setAttribute("aria-label", "跟随 Agent"); follow.title = "跟随 Agent 当前操作的页面"; follow.append(lucideIcon("radio"), element("span", "", "跟随 Agent")); follow.onclick = () => { controller.state.follow = !controller.state.follow; if (controller.state.follow) controller.state.pending = null; controller.render(); void controller.manualRefresh(); };
   const progress = element("div", "progress"); progress.hidden = true; nav.append(back, forward, reload, address, follow, progress);
   const component = componentPanel(() => controller.retryComponent()); const stage = element("div", "stage"); const canvas = element("canvas"); const keyboard = element("textarea", "keyboard"); const empty = element("div", "empty"); canvas.setAttribute("aria-label", "真实浏览器页面"); keyboard.setAttribute("aria-label", "浏览器键盘输入");
@@ -442,5 +469,5 @@ function bindSurfaceInput(controller, canvas, keyboard) {
   keyboard.oninput = (event) => { if (controller.composing) return; const text = event.target.value; event.target.value = ""; if (controller.ignoredText === text) { controller.ignoredText = undefined; return; } controller.ignoredText = undefined; if (text) controller.sendInput({ kind: "insert_text", text }); };
 }
 function settingsControls(controller) { const app = element("main", "settings"); const title = element("h1", "", "自定义浏览器路径"); const description = element("p", "", "仅在自动发现的浏览器不适用时填写可执行文件路径；留空会使用系统默认发现结果。"); const form = element("div", "settings-form"); const settingsInput = element("input"); const settingsSave = element("button", "", "保存"); const retryButton = element("button", "", "重新读取"); const settingsStatus = element("div", "settings-status");
-  const agent = navigator.userAgent; settingsInput.setAttribute("aria-label", "自定义 Chrome 路径"); settingsInput.placeholder = agent.includes("Windows") ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" : agent.includes("Mac") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"; settingsSave.type = "button"; settingsSave.onclick = () => void controller.saveSettings(); retryButton.type = "button"; retryButton.hidden = true; retryButton.onclick = () => void controller.loadSettings(); const label = element("label", "", "自定义 Chrome 路径"); settingsInput.id = "chrome-path"; label.htmlFor = settingsInput.id; settingsInput.spellcheck = false; settingsSave.className = "primary"; form.append(settingsInput, settingsSave, retryButton); const component = componentPanel(); app.append(title, description, label, form, settingsStatus, component.node); return { app, settingsInput, settingsSave, settingsRetry: retryButton, settingsStatus, component };
-} export function activate(host) { console.debug("browser.frontend.activated", { apiVersion: host.apiVersion }); const initialContext = host.context?.kind === "settings-page" ? host.context : host.context || {}; const controller = new BrowserController(browserRpc(host), initialContext); return { mount(root, context) { return controller.mount(root, context); }, update(context) { return controller.update(context); }, dispose() { return controller.dispose(); } }; }
+  const agent = navigator.userAgent; settingsInput.setAttribute("aria-label", "自定义 Chrome 路径"); settingsInput.placeholder = agent.includes("Windows") ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" : agent.includes("Mac") ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"; settingsInput.oninput = () => { controller.settingsDraft = settingsInput.value === controller.savedChromePath ? null : settingsInput.value; controller.saveViewState(); }; settingsSave.type = "button"; settingsSave.onclick = () => void controller.saveSettings(); retryButton.type = "button"; retryButton.hidden = true; retryButton.onclick = () => void controller.loadSettings(); const label = element("label", "", "自定义 Chrome 路径"); settingsInput.id = "chrome-path"; label.htmlFor = settingsInput.id; settingsInput.spellcheck = false; settingsSave.className = "primary"; form.append(settingsInput, settingsSave, retryButton); const component = componentPanel(); app.append(title, description, label, form, settingsStatus, component.node); return { app, settingsInput, settingsSave, settingsRetry: retryButton, settingsStatus, component };
+} export function activate(host) { console.debug("browser.frontend.activated", { apiVersion: host.apiVersion }); const initialContext = host.context?.kind === "settings-page" ? host.context : host.context || {}; const controller = new BrowserController(browserRpc(host), initialContext, host); return { mount(root, context) { return controller.mount(root, context); }, update(context) { return controller.update(context); }, serializeState() { return controller.viewState(); }, dispose() { return controller.dispose(); } }; }
