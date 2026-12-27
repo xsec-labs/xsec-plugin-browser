@@ -46,8 +46,8 @@ function createRpcHandler(state) {
     }
     if (method === "host.browser.surface.input" || method === "host.browser.surface.detach") return { ok: true };
     if (method === "xsec.browser.mcp.tabs") return { content: [{ type: "text", text: JSON.stringify({ result: {} }) }] };
-    if (method === "host.config.get") return { chromePath: state.chromePath };
-    if (method === "host.config.set") { state.chromePath = params.value.chromePath; return { chromePath: state.chromePath }; }
+    if (method === "host.browser.runtime.status") return { chromePath: state.chromePath };
+    if (method === "host.config.set" && params.key === "browser.chromePath") { state.chromePath = params.value; return { ok: true }; }
     throw new Error(`Unexpected RPC method: ${method}`);
   };
 }
@@ -117,13 +117,14 @@ test("an address that may carry credentials is never handed to the host", async 
   }
 });
 
-test("a recycled settings page keeps the unsaved path until it is saved", async () => {
+test("the settings page shows the saved path, keeps an unsaved edit across recycle and saves it", async () => {
   const state = createBackend();
   const harness = await openBrowserHarness({ context: SETTINGS_CONTEXT, handleRpc: createRpcHandler(state) });
   const ready = () => harness.evalPage(`document.querySelector("#chrome-path")?.disabled === false`);
   const value = () => harness.evalPage(`document.querySelector("#chrome-path").value`);
   try {
     await waitUntil(ready, "settings loaded");
+    assert.equal(await value(), SAVED_PATH);
     await type(harness.evalPage, "#chrome-path", EDITED_PATH);
     await harness.recycle();
     await waitUntil(ready, "settings after recycle");
@@ -131,6 +132,11 @@ test("a recycled settings page keeps the unsaved path until it is saved", async 
     assert.equal(state.chromePath, SAVED_PATH);
     await harness.evalPage(`document.querySelector(".settings button.primary").click()`);
     await waitUntil(() => harness.evalPage("globalThis.__viewState === undefined"), "draft cleared after save");
+    assert.equal(state.chromePath, EDITED_PATH);
+    assert.equal(await value(), EDITED_PATH);
+    await type(harness.evalPage, "#chrome-path", "//server/share/chrome");
+    await harness.evalPage(`document.querySelector(".settings button.primary").click()`);
+    await waitUntil(() => harness.evalPage(`document.body.textContent.includes("不支持网络共享路径")`), "network share refused");
     assert.equal(state.chromePath, EDITED_PATH);
   } finally {
     await harness.close();
