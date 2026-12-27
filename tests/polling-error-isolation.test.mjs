@@ -49,16 +49,19 @@ function createBackendState() {
     pagesListGate: null,
     reloadError: "",
     activePageBySession: { "bs-1": "p-1", "bs-2": "p-3" },
+    attachedPageIds: [],
   };
 }
 
 function createRpcHandler(state) {
   return async (method, params) => {
-    if (method === "xsec.browser.sessions.list") return state.sessions;
-    if (method === "xsec.browser.pages.list") return handlePagesList(state, params);
-    if (method === "xsec.browser.surface.open") return { surfaceId: `surf-${params.pageId}`, stream: `s-${params.pageId}` };
-    if (method === "xsec.browser.surface.ready" || method === "xsec.browser.surface.close") return { ok: true };
-    if (method === "xsec.browser.presentation.set") return { focus: Boolean(params.focus) };
+    if (method === "host.browser.session.list") return state.sessions;
+    if (method === "host.browser.page.list") return handlePagesList(state, params);
+    if (method === "host.browser.surface.attach") {
+      state.attachedPageIds.push(params.pageId || "");
+      return { surfaceId: `surf-${params.pageId || params.browserSessionId}`, stream: `s-${params.pageId || params.browserSessionId}` };
+    }
+    if (method === "host.browser.surface.input" || method === "host.browser.surface.detach") return { ok: true };
     if (method === "xsec.browser.mcp.navigate") return mcpPacket({ result: { url: params.url } });
     if (method === "xsec.browser.mcp.evaluate") return handleEvaluate(state);
     if (method === "xsec.browser.mcp.tabs") return handleTabs(state, params);
@@ -113,11 +116,19 @@ async function submitAddress(evalPage, value) {
   })()`);
 }
 
+async function waitForInitialRender(harness, state) {
+  await waitUntil(() => state.pagesListCalls >= 1, "initial pages.list poll");
+  await waitUntil(
+    () => harness.evalPage(`Boolean(document.querySelector('.tab[data-page-id="p-1"]')) && !document.querySelector('.nav input')?.disabled`),
+    "initial tab and address bar ready",
+  );
+}
+
 test("subsequent scheduled polls do not clear an action error and polling keeps running", async () => {
   const state = createBackendState();
   const harness = await openBrowserHarness({ context: WORKSPACE_CONTEXT, handleRpc: createRpcHandler(state) });
   try {
-    await waitUntil(() => state.pagesListCalls >= 1, "initial pages.list poll");
+    await waitForInitialRender(harness, state);
     await submitAddress(harness.evalPage, INVALID_URL);
     const initial = await waitUntil(() => readNotice(harness.evalPage), "action error notice");
     assert.equal(initial.title, EXPECTED_URL_ERROR);
@@ -137,7 +148,7 @@ test("an in-flight poll completing right after an action error does not clear th
   const state = createBackendState();
   const harness = await openBrowserHarness({ context: WORKSPACE_CONTEXT, handleRpc: createRpcHandler(state) });
   try {
-    await waitUntil(() => state.pagesListCalls >= 1, "initial poll");
+    await waitForInitialRender(harness, state);
     let resolveEntered;
     let resolveRelease;
     const entered = new Promise((resolve) => { resolveEntered = resolve; });
@@ -164,7 +175,7 @@ test("action error clears on input change, next action success, page switch, ses
   const state = createBackendState();
   const harness = await openBrowserHarness({ context: WORKSPACE_CONTEXT, handleRpc: createRpcHandler(state) });
   try {
-    await waitUntil(() => state.pagesListCalls >= 1, "initial poll");
+    await waitForInitialRender(harness, state);
 
     // 1. Input change clears action error.
     await submitAddress(harness.evalPage, INVALID_URL);
@@ -185,11 +196,12 @@ test("action error clears on input change, next action success, page switch, ses
     await harness.evalPage(`document.querySelector('button[aria-label="浏览器前进"]').click()`);
     await waitUntil(async () => (await readNotice(harness.evalPage)) === null, "cleared by forward success");
 
-    // 3. Switching page clears action error.
+    // 3. Switching page clears action error and attaches surface with the selected pageId.
     await submitAddress(harness.evalPage, INVALID_URL);
     await waitUntil(() => readNotice(harness.evalPage), "error before page switch");
     await harness.evalPage(`document.querySelector('.tab[data-page-id="p-2"] .tab-open').click()`);
     await waitUntil(async () => (await readNotice(harness.evalPage)) === null, "cleared by page switch");
+    await waitUntil(() => state.attachedPageIds.includes("p-2"), "surface attached with pageId p-2");
 
     // 4. Switching session clears action error.
     await submitAddress(harness.evalPage, INVALID_URL);
@@ -215,7 +227,7 @@ test("polling error clears on retry success while preserving an active action er
   const state = createBackendState();
   const harness = await openBrowserHarness({ context: WORKSPACE_CONTEXT, handleRpc: createRpcHandler(state) });
   try {
-    await waitUntil(() => state.pagesListCalls >= 1, "initial poll");
+    await waitForInitialRender(harness, state);
     await submitAddress(harness.evalPage, INVALID_URL);
     await waitUntil(async () => (await readNotice(harness.evalPage))?.title === EXPECTED_URL_ERROR, "action error");
 
