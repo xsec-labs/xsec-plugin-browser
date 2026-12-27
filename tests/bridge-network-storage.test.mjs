@@ -42,6 +42,19 @@ test("encodeCapturedBody returns base64 for binary payloads and explicit reason 
   assert.equal(bin.body_size_bytes, pngHeader.length);
   assert.equal(bin.body_truncated, false);
 
+  // Missing or unknown Content-Type must be encoded as base64 even when bytes are valid UTF-8.
+  const asciiBytes = Buffer.from("ABCD1234", "utf8");
+  for (const headers of [{}, { "content-type": "application/vnd.custom-binary" }]) {
+    const encoded = encodeCapturedBody(
+      { buffer: asciiBytes, sizeBytes: asciiBytes.length, truncated: false },
+      null,
+      headers,
+      262_144,
+    );
+    assert.equal(encoded.body_encoding, "base64");
+    assert.equal(encoded.body, asciiBytes.toString("base64"));
+  }
+
   const unavailable = encodeCapturedBody(null, "Response body is unavailable for redirect responses", {}, 262_144);
   assert.equal(unavailable.body, null);
   assert.equal(unavailable.body_encoding, null);

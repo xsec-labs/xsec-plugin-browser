@@ -29,7 +29,7 @@ function headerValue(headers, targetName) {
 
 function isTextMediaType(contentType) {
   const media = contentType.split(";")[0].trim().toLowerCase();
-  if (!media) return null;
+  if (!media) return false;
   if (media.startsWith("text/")) return true;
   if (media.endsWith("+json") || media.endsWith("+xml")) return true;
   return [
@@ -73,8 +73,7 @@ export function encodeCapturedBody(record, unavailableReason, headers, maxBytes)
   }
   const truncated = record.truncated || record.buffer.length > maxBytes;
   const slice = record.buffer.length > maxBytes ? record.buffer.subarray(0, maxBytes) : record.buffer;
-  const mediaHint = isTextMediaType(headerValue(headers, "content-type"));
-  if (mediaHint !== false && !slice.includes(0)) {
+  if (isTextMediaType(headerValue(headers, "content-type")) && !slice.includes(0)) {
     const text = decodeValidUtf8(slice, truncated);
     if (text !== null) {
       return {
