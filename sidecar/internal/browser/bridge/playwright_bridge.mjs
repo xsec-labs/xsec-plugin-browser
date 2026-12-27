@@ -3,6 +3,7 @@ import * as commands2 from './browser_state_commands.mjs';
 import { blockServiceWorkerControl, connectOverCDPSafely, installTransportPolicy, protectPage, verifyPageTransports } from "./browser_transport.mjs";
 import { locator as strictLocator } from "./browser_actions.mjs";
 import { createConsoleCapture } from "./browser_console.mjs";
+import { createNetworkCapture } from "./browser_network.mjs";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,11 +33,9 @@ let activeGroupId = null;
 const groupCurrent = new Map();
 const stablePageIds = new WeakMap();
 const consoleMessages = [];
-const network = [];
-let nextNetworkIndex = 1;
-const requestEntries = new WeakMap();
 const MAX_CONSOLE_MESSAGES = 500;
 const MAX_NETWORK_ENTRIES = 1_000;
+const networkCapture = createNetworkCapture(MAX_NETWORK_ENTRIES);
 const captureConsoleForPage = createConsoleCapture(context, consoleMessages, MAX_CONSOLE_MESSAGES);
 let navigationRouteInstalled = false;
 const serviceWorkerBypassByPage = new WeakMap();
@@ -590,53 +589,8 @@ context.on("response", (response) => {
 await ensureNavigationRoute();
 await installTransportPolicy(context);
 
-function retainRecent(entries, limit) {
-  if (entries.length > limit) entries.splice(0, entries.length - limit);
-}
-
-function trackHeaderTask(entry, task) {
-  entry.pendingHeaderTasks += 1;
-  const tracked = Promise.resolve(task).finally(() => { entry.pendingHeaderTasks -= 1; });
-  entry.headerTasks.push(tracked);
-  return tracked;
-}
-
-async function waitForHeaders(entries, timeoutMs) {
-  const tasks = entries.flatMap((entry) => entry.headerTasks);
-  if (tasks.length === 0 || timeoutMs === 0) return;
-  await Promise.race([
-    Promise.all(tasks),
-    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-  ]);
-}
-
 function wire(page) {
-  if (page.__xsecWired) return;
-  page.__xsecWired = true;
-  page.on("request", (request) => {
-    const entry = {
-      index: nextNetworkIndex++,
-      url: request.url(),
-      method: request.method(),
-      resourceType: request.resourceType(),
-      requestHeaders: request.headers(),
-      status: null,
-      responseHeaders: {},
-      pendingHeaderTasks: 0,
-    };
-    Object.defineProperty(entry, "headerTasks", { value: [], enumerable: false });
-    network.push(entry);
-    retainRecent(network, MAX_NETWORK_ENTRIES);
-    requestEntries.set(request, entry);
-    trackHeaderTask(entry, request.allHeaders().then((headers) => { entry.requestHeaders = headers; }));
-  });
-  page.on("response", (response) => {
-    const item = requestEntries.get(response.request());
-    if (item) {
-      item.status = response.status();
-      trackHeaderTask(item, response.allHeaders().then((headers) => { item.responseHeaders = headers; }));
-    }
-  });
+  networkCapture.wirePage(page);
 }
 
 context.on("page", (page) => {
@@ -755,7 +709,7 @@ const commandEnvironment = {
  get current(){return current;}, set current(value){current=value;},
  get pages(){return pages;}, set pages(value){pages=value;},
  get activeGroupId(){return activeGroupId;},
- context,endpoint,groupCurrent,actionTimeout,page,stablePageId,snapshot,locatorArg,waitForOptionalPopup,bypassServiceWorkerForPage,captureConsoleForPage,rememberCurrentForActiveGroup,wire,consoleMessages,network,waitForHeaders,pageByStableId,enableProxyAuthForPage,openPageForGroup
+ context,endpoint,groupCurrent,actionTimeout,page,stablePageId,snapshot,locatorArg,waitForOptionalPopup,bypassServiceWorkerForPage,captureConsoleForPage,rememberCurrentForActiveGroup,wire,consoleMessages,networkCapture,pageByStableId,enableProxyAuthForPage,openPageForGroup
 };
 const commandHandlers={
   browser_get_config: commands1.browser_get_config,
@@ -799,6 +753,7 @@ const commandHandlers={
   browser_sessionstorage_delete: commands2.browser_sessionstorage_list,
   browser_sessionstorage_clear: commands2.browser_sessionstorage_list,
   browser_storage_state: commands2.browser_storage_state,
+  browser_storage_state_import: commands2.browser_storage_state_import,
   browser_mouse_click_xy: commands2.browser_mouse_click_xy,
   browser_mouse_move_xy: commands2.browser_mouse_move_xy,
   browser_mouse_down: commands2.browser_mouse_down,

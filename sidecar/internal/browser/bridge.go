@@ -34,6 +34,7 @@ var bridgeScripts = []string{
 	"browser_storage.mjs",
 	"browser_evaluate.mjs",
 	"browser_console.mjs",
+	"browser_network.mjs",
 	"browser_transport.mjs",
 }
 

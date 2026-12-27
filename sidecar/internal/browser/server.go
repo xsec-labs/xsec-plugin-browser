@@ -24,7 +24,7 @@ const (
 	serverName = "xsec-browser-mcp"
 	// Version is the sidecar version reported in the MCP initialize result. It follows the plugin's own
 	// version (com.xsec.workspace.browser), not the app version.
-	Version = "3.1.1"
+	Version = "3.2.4"
 )
 
 // errCreateCancelled is the failure a session creation reports when its request was cancelled.
@@ -474,7 +474,7 @@ const sessionEndedNote = "会话已结束：可能因空闲满 30 分钟、对�
 // sessionLifecycleNote tells the model, in every create and status result, how long a browser session lasts. It stays
 // open across the turns of its conversation until it is idle for 30 minutes, its conversation or project closes, the app
 // restarts, or browser_session_close runs; an expired session reports browser_session_expired and must be recreated.
-const sessionLifecycleNote = "浏览器会话会跨轮保留；空闲满 30 分钟、对话或项目关闭、应用重启、或调用 browser_session_close 时关闭。会话过期后工具会返回 browser_session_expired，此时需要重新调用 browser_session_create 创建，页面与登录态不会保留，不要假设旧会话仍然打开。"
+const sessionLifecycleNote = "当前运行共享单一托管浏览器会话（再次调用 browser_session_create 会复用活动会话，页组仅隔离标签页、共享同一 Cookie 与存储上下文）。会话会跨轮保留；空闲满 30 分钟、对话或项目关闭、应用重启、或调用 browser_session_close 时关闭。会话过期后工具会返回 browser_session_expired，此时需要重新调用 browser_session_create 创建，页面与登录态不会保留，不要假设旧会话仍然打开。"
 
 // knownSession returns the sidecar's record of a session. A hosted session this sidecar does not know (browser-mcp restarted and
 // lost its records) is taken back from the Host, which still owns its Chrome. Standalone sessions are never reattached.
@@ -610,6 +610,7 @@ func (s *Server) hostOwnedStatus(ctx context.Context, handle, id string, session
 		"runtime_mode":       s.cfg.Mode.Name(),
 		"contract_version":   ContractVersion,
 		"contract_sha256":    ContractDigest(),
+		"session_scope":      "single_shared_context",
 		"lifecycle_note":     sessionLifecycleNote,
 		"proxy_port":         session.proxyPort,
 		"chrome_pid":         session.chromePID,

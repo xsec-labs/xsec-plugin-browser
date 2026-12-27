@@ -211,15 +211,15 @@ export async function browser_console_messages({ args, env, method }) {
     return consoleMessages.filter(entry => !args.level || args.level === "all" || entry.type === args.level);
 }
 export async function browser_network_requests({ args, env, method }) {
-    const { network, waitForHeaders } = env;
+    const { networkCapture } = env;
     const limit = Math.min(500, Math.max(1, Number(args.limit ?? 100)));
     const includeHeaders = args.include_headers ?? true;
-    const headerTimeoutMs = Math.min(5000, Math.max(0, Number(args.header_timeout_ms ?? 1500)));
-    const filtered = network
+    const headerTimeoutMs = networkCapture.clampTimeout(args.header_timeout_ms);
+    const filtered = networkCapture.entries
         .map(entry => ({ entry, index: entry.index }))
         .filter(({ entry }) => !args.filter || new RegExp(args.filter).test(entry.url))
         .slice(-limit);
-    await waitForHeaders(filtered.map(({ entry }) => entry), headerTimeoutMs);
+    await networkCapture.waitForHeaders(filtered.map(({ entry }) => entry), headerTimeoutMs);
     return filtered.map(({ entry, index }) => ({
         index,
         url: entry.url,
