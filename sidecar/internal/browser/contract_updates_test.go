@@ -55,7 +55,7 @@ func TestSessionLifecycleNoteStatesSingleSharedContext(t *testing.T) {
 	if !strings.Contains(sessionLifecycleNote, "单一托管浏览器会话") {
 		t.Fatalf("sessionLifecycleNote should state single shared session: %s", sessionLifecycleNote)
 	}
-	if Version != "3.2.5" {
-		t.Fatalf("Version = %q, want 3.2.5", Version)
+	if Version != "3.2.6" {
+		t.Fatalf("Version = %q, want 3.2.6", Version)
 	}
 }

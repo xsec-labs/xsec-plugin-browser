@@ -49,7 +49,8 @@ function readJsonBody(request) {
   });
 }
 
-function harnessHtml(context) {
+// 和桌面端一样：状态快照只存在宿主内存里，页面重建时交还。
+function harnessHtml(context, viewState) {
   const serialized = JSON.stringify(context);
   return `<!doctype html><html><body><main id="root"></main><script type="module">
 import { activate } from "/frontend/index.js";
@@ -57,6 +58,8 @@ const context = ${serialized};
 const host = {
   apiVersion: 2,
   context,
+  getState() { return globalThis.__viewState; },
+  setState(value) { globalThis.__viewState = value; },
   async request(method, params) {
     const response = await fetch("/rpc", {
       method: "POST",
@@ -69,6 +72,7 @@ const host = {
   },
   onData() { return { dispose() {} }; },
 };
+globalThis.__viewState = ${JSON.stringify(viewState) ?? "undefined"};
 const frontend = activate(host);
 globalThis.__browserFrontend = frontend;
 frontend.mount(document.getElementById("root"), context);
@@ -77,12 +81,12 @@ frontend.mount(document.getElementById("root"), context);
 
 function startLoopbackServer(context, handleRpc) {
   const frontendSource = readFileSync(FRONTEND_PATH);
-  const pageHtml = harnessHtml(context);
+  const host = { viewState: undefined };
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, `http://${LOOPBACK_HOST}`).pathname;
     if (pathname === "/") {
       response.writeHead(HTTP_OK, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      response.end(pageHtml);
+      response.end(harnessHtml(context, host.viewState));
       return;
     }
     if (pathname === "/frontend/index.js") {
@@ -96,7 +100,7 @@ function startLoopbackServer(context, handleRpc) {
     }
     response.writeHead(HTTP_NOT_FOUND).end();
   });
-  return new Promise((resolve) => server.listen(0, LOOPBACK_HOST, () => resolve(server)));
+  return new Promise((resolve) => server.listen(0, LOOPBACK_HOST, () => resolve({ server, host })));
 }
 
 async function respondRpc(request, response, handleRpc) {
@@ -169,7 +173,7 @@ async function connectCdp(wsUrl) {
 
 export async function openBrowserHarness({ context, handleRpc }) {
   const profileDir = mkdtempSync(join(tmpdir(), "xsec-browser-test-"));
-  const server = await startLoopbackServer(context, handleRpc);
+  const { server, host } = await startLoopbackServer(context, handleRpc);
   const { port } = server.address();
   const { child, wsUrl } = await launchHeadlessChrome(profileDir);
   const cdp = await connectCdp(wsUrl);
@@ -197,5 +201,13 @@ export async function openBrowserHarness({ context, handleRpc }) {
     rmSync(profileDir, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES, retryDelay: RM_RETRY_DELAY_MS });
   };
 
-  return { evalPage, close };
+  // 回收：取最后一次快照、销毁页面、重新加载。
+  const recycle = async () => {
+    host.viewState = await evalPage("globalThis.__browserFrontend.serializeState() ?? globalThis.__viewState");
+    await evalPage("globalThis.__browserFrontend.dispose()");
+    await cdp.send("Page.navigate", { url: "about:blank" }, sessionId);
+    await cdp.send("Page.navigate", { url: `http://${LOOPBACK_HOST}:${port}/` }, sessionId);
+  };
+
+  return { evalPage, recycle, close };
 }

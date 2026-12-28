@@ -24,7 +24,7 @@ const (
 	serverName = "xsec-browser-mcp"
 	// Version is the sidecar version reported in the MCP initialize result. It follows the plugin's own
 	// version (com.xsec.workspace.browser), not the app version.
-	Version = "3.2.5"
+	Version = "3.2.6"
 )
 
 // errCreateCancelled is the failure a session creation reports when its request was cancelled.
