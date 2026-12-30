@@ -34,7 +34,6 @@
         "browser.session.read": {},
         "browser.control": {},
         "browser.runtime.manage": {},
-        "pluginData.read": {},
         "pluginData.write": {},
         "mcp.servers.register": {},
         "native.execute": {}
@@ -50,11 +49,6 @@
           },
           "host.browser.session.get": {
             "capability": "browser.session.read",
-            "binding": "session",
-            "timeoutClass": "short"
-          },
-          "host.browser.session.close": {
-            "capability": "browser.control",
             "binding": "session",
             "timeoutClass": "short"
           },
@@ -81,11 +75,6 @@
           },
           "host.browser.runtime.status": {
             "capability": "browser.runtime.manage",
-            "binding": "plugin",
-            "timeoutClass": "short"
-          },
-          "host.config.get": {
-            "capability": "pluginData.read",
             "binding": "plugin",
             "timeoutClass": "short"
           },
