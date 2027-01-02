@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // MCPSchemas returns the contract tool schemas projected for tools/list: JSON Schema unions are flattened into plain
@@ -20,6 +21,14 @@ func MCPSchemas() (map[string]any, error) {
 	}
 	flattenUnions(value)
 	describeTimeouts(value)
+	// Flattening drops the unions, so the constraints they carried are stated in descriptions.
+	describeLocators(value)
+	setPath(value, "browser_tabs", "properties", "action", "description",
+		"select and close also require page_id.")
+	setPath(value, "browser_wait_for", "description",
+		"Wait for a duration, locator state, visible text or disappearing text within one deadline. "+
+			"At least one of locator, text, text_gone or time is required; there is no load-state condition "+
+			"(use browser_navigate wait_until).")
 	setPath(value, "browser_fill_form", "properties", "fields", "description",
 		"Fields use {locator,type,value}: textbox=string, checkbox=boolean, radio=true, combobox=string array.")
 	setPath(value, "browser_file_upload", "properties", "files", "description",
@@ -71,6 +80,26 @@ func describeTimeouts(value map[string]any) {
 	}
 	setPath(value, "browser_wait_for", "properties", "time", "description",
 		"Seconds to wait; range 0..25. Without timeout_ms, the deadline expands to this duration.")
+}
+
+const locatorShapes = "Exactly one shape: {css}, {role,name?,exact?}, {label,exact?}, {placeholder,exact?}, " +
+	"{text,exact?} or {test_id}. Do not combine them (use {role,name}, not {role,text})."
+
+// describeLocators states on every locator property which field combinations the contract accepts.
+func describeLocators(value any) {
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			describeLocators(item)
+		}
+	case map[string]any:
+		for name, child := range v {
+			if object, ok := child.(map[string]any); ok && strings.HasSuffix(name, "locator") && object["type"] == "object" {
+				object["description"] = locatorShapes
+			}
+			describeLocators(child)
+		}
+	}
 }
 
 func flattenUnions(value any) {
