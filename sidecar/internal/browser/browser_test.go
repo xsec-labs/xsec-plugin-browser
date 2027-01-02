@@ -196,6 +196,14 @@ func TestProjectedSchemasHaveNoUnions(t *testing.T) {
 	if fields["description"] == nil {
 		t.Fatal("browser_fill_form.fields lost its projected description")
 	}
+	fieldLocator := fields["items"].(map[string]any)["properties"].(map[string]any)["locator"].(map[string]any)
+	if fieldLocator["description"] != locatorShapes {
+		t.Fatalf("browser_fill_form field locator must state the accepted shapes, got %v", fieldLocator["description"])
+	}
+	drag := schemas["browser_drag"].(map[string]any)["properties"].(map[string]any)["end_locator"].(map[string]any)
+	if drag["description"] != locatorShapes {
+		t.Fatalf("browser_drag.end_locator must state the accepted shapes, got %v", drag["description"])
+	}
 }
 
 func TestResolveRuntimeModeNeedsALoopbackHostEndpoint(t *testing.T) {
